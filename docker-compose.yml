@@ -1,0 +1,77 @@
+# 本地/单机生产参考编排：api + redis
+# 使用前：cp .env.example .env，并务必修改 ADMIN_TOKEN 与 HASH_SALT。
+# 安全说明：
+# - 端口仅发布到宿主机 127.0.0.1，公网不可直接访问；
+# - 容器内 ADMIN_BIND=0.0.0.0 是为了让宿主回环端口映射后的请求能到达管理面，
+#   同时强制 ADMIN_TOKEN 登录；若需对外提供风险 API，请在前方加网关并屏蔽 /admin，
+#   或改为独立管理端口/独立管理进程（见 README 生产部署建议）。
+services:
+  api:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: anti-bot-risk-engine:latest
+    container_name: risk-engine-api
+    ports:
+      - "127.0.0.1:${API_PORT:-8080}:8080"
+    environment:
+      APP_ENV: ${APP_ENV:-production}
+      HOST: 0.0.0.0
+      PORT: 8080
+      DATA_DIR: /data
+      DB_PATH: /data/risk_engine.db
+      EVIDENCE_DIR: /data/evidence
+      POLICY_PATH: /app/policies/rules.json
+      MODEL_DIR: /app/models
+      REDIS_URL: redis://redis:6379/0
+      ADMIN_BIND: 0.0.0.0
+      ADMIN_TOKEN: ${ADMIN_TOKEN:?ADMIN_TOKEN is required. Copy .env.example to .env and set a strong random token.}
+      ADMIN_COOKIE_SECURE: ${ADMIN_COOKIE_SECURE:-false}
+      HASH_SALT: ${HASH_SALT:-please-change-this-salt}
+      APPEAL_CHALLENGE_REQUIRED: ${APPEAL_CHALLENGE_REQUIRED:-false}
+      TRUST_PROXY_HEADERS: ${TRUST_PROXY_HEADERS:-false}
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+    volumes:
+      - risk_data:/data
+    depends_on:
+      redis:
+        condition: service_healthy
+    restart: unless-stopped
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8080/healthz', timeout=3).status == 200 else 1)"
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
+
+  redis:
+    image: redis:7-alpine
+    container_name: risk-engine-redis
+    command:
+      - redis-server
+      - --appendonly
+      - "yes"
+      - --save
+      - "60"
+      - "1"
+      - --maxmemory
+      - 256mb
+      - --maxmemory-policy
+      - allkeys-lru
+    volumes:
+      - redis_data:/data
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+      start_period: 5s
+
+volumes:
+  risk_data:
+  redis_data:

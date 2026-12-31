@@ -1,0 +1,25 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.venv/
+venv/
+
+# 本地配置与敏感数据
+.env
+data/
+tests/_tmp/
+.smoke-tmp/
+.e2e-data/
+.edge-profile*/
+pytest-cache-files-*/
+
+# 模型权重（演示模型可用 scripts/export_onnx.py 生成；生产模型另行管理）
+models/*.onnx
+
+# 编辑器 / 系统
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db

@@ -1,0 +1,72 @@
+{
+  "version": "2026.12.30.1",
+  "thresholds": {
+    "challenge": 0.35,
+    "throttle": 0.65,
+    "block": 0.85
+  },
+  "action_ttl_seconds": {
+    "allow": 0,
+    "challenge": 60,
+    "throttle": 30,
+    "block": 300
+  },
+  "fail_mode": {
+    "browse": "fail_open",
+    "login": "fail_closed",
+    "payment": "fail_closed"
+  },
+  "degraded_fallback": {
+    "rate_limit": {
+      "max_requests": 60,
+      "window_seconds": 60
+    }
+  },
+  "weights": {
+    "ip_frequency": 0.2,
+    "ua_frequency": 0.04,
+    "request_interval": 0.1,
+    "behavior_anomaly": 0.2,
+    "path_sequence": 0.1,
+    "fingerprint_consistency": 0.1,
+    "failure_rate": 0.08,
+    "proxy_signals": 0.08,
+    "automation": 0.1
+  },
+  "rate": {
+    "ip_burst_window_seconds": 10,
+    "ip_burst_warn": 4,
+    "ip_burst_max": 12,
+    "ip_rate_window_seconds": 60,
+    "ip_rate_warn": 15,
+    "ip_rate_max": 50,
+    "ua_burst_window_seconds": 10,
+    "ua_burst_warn": 4,
+    "ua_burst_max": 12,
+    "ua_rate_window_seconds": 60,
+    "ua_rate_warn": 15,
+    "ua_rate_max": 50
+  },
+  "model": {
+    "enabled": true,
+    "weight": 0.35,
+    "candidates": [
+      {
+        "name": "gru",
+        "file": "gru.onnx",
+        "version": "gru-v1"
+      },
+      {
+        "name": "transformer",
+        "file": "transformer.onnx",
+        "version": "transformer-v1"
+      }
+    ],
+    "input_name": "input",
+    "output_name": "score",
+    "seq_len": 10,
+    "feature_dim": 8,
+    "timeout_ms": 50,
+    "reason_threshold": 0.75
+  }
+}

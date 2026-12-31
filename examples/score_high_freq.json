@@ -1,0 +1,17 @@
+{
+  "session_id": "s-demo-hf",
+  "ip": "203.0.113.50",
+  "ua": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
+  "method": "GET",
+  "path": "/api/list",
+  "timestamp": 1760000000,
+  "fingerprint_hash": "fp-demo-hf",
+  "behavior_summary": {
+    "mouse_points": 0,
+    "avg_speed": 0,
+    "click_count": 0,
+    "scroll_events": 0,
+    "request_interval_ms": 50,
+    "path_sequence": ["/api/list"]
+  }
+}
