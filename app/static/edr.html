@@ -50,12 +50,31 @@
         <h3>监听端口</h3>
         <div class="edr-table-wrap">
           <table class="edr-table">
-            <thead><tr><th>端口</th><th>地址</th><th>进程 / PID</th><th>暴露</th></tr></thead>
-            <tbody id="ports-body"><tr><td colspan="4">加载中…</td></tr></tbody>
+            <thead><tr><th>端口</th><th>地址</th><th>进程 / PID</th><th>服务 unit</th><th>暴露</th><th>操作</th></tr></thead>
+            <tbody id="ports-body"><tr><td colspan="6">加载中…</td></tr></tbody>
           </table>
         </div>
+        <h3 style="margin-top:16px">可控服务 · 端口开启/关闭</h3>
+        <div class="edr-table-wrap">
+          <table class="edr-table">
+            <thead><tr><th>服务</th><th>端口</th><th>状态</th><th>操作</th></tr></thead>
+            <tbody id="controlled-body"><tr><td colspan="4">加载中…</td></tr></tbody>
+          </table>
+        </div>
+        <p class="edr-hint">仅允许开关白名单业务服务（主站/PClass/SMTP/StoryLnRec 等）；ssh、Caddy、HAProxy、Risk Engine、管理网关等受保护，不会出现在操作项中。操作写审计。</p>
       </div>
     </div>
+  </section>
+
+  <section class="edr-panel">
+    <div class="edr-panel-head"><h2>外联访问溯源 <small>活跃 TCP/UDP 连接 → 进程 → 服务</small></h2><span class="edr-muted" id="outbound-count">—</span></div>
+    <div class="edr-table-wrap">
+      <table class="edr-table">
+        <thead><tr><th>协议/状态</th><th>本地地址</th><th>远端地址</th><th>进程 / PID</th><th>用户</th><th>服务 unit</th><th>可执行文件 / 命令行</th></tr></thead>
+        <tbody id="outbound-body"><tr><td colspan="7">加载中…</td></tr></tbody>
+      </table>
+    </div>
+    <p class="edr-hint" id="outbound-hint">只展示当前已建立的外联连接；溯源到进程、PID、用户、systemd unit、可执行路径。无历史 conntrack/pcap/NetFlow（需要 root agent）。</p>
   </section>
 
   <section class="edr-panel">

@@ -10,6 +10,8 @@ body { margin:0; background:radial-gradient(1000px 600px at 50% -20%, #172a40 0%
 .edr-btn:hover { background:#1d4ed8; }
 .edr-btn.ghost { background:transparent; color:#cbd5e1; border-color:var(--line); }
 .edr-btn.ghost:hover { border-color:#64748b; background:#172334; }
+.edr-btn.danger { background:#b91c1c; border-color:#ef4444; }
+.edr-btn.danger:hover { background:#991b1b; }
 .edr-btn:disabled { opacity:.55; cursor:not-allowed; }
 .edr-pill { display:inline-flex; align-items:center; padding:3px 8px; border-radius:999px; border:1px solid #2b4767; color:#93c5fd; background:#142842; font-size:11px; white-space:nowrap; }
 .edr-banner { margin:14px 28px 0; padding:11px 14px; border:1px solid rgba(248,113,113,.5); background:rgba(127,29,29,.3); color:#fecaca; border-radius:10px; }

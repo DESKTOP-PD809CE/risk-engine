@@ -36,6 +36,7 @@ from .maintenance import read_state, write_state
 from .privacy import hash_ip, mask_ip, safe_origin_matches
 from .schemas import (
     AdminLoginInput,
+    EdrPortActionInput,
     EmergencyInput,
     ManualReleaseInput,
     ShieldInput,
@@ -669,6 +670,32 @@ def admin_edr_scan_signatures(request: Request) -> JSONResponse:
     ctx, _actor = _require_admin(request)
     return JSONResponse(
         content={"request_id": get_request_id(request), "ok": True, **ctx.edr.scan_signatures()},
+        headers={"Cache-Control": "no-store"},
+    )
+
+
+@router.post("/admin/api/edr/ports/action")
+def admin_edr_port_action(payload: EdrPortActionInput, request: Request) -> JSONResponse:
+    """开启/关闭白名单业务服务的端口（通过 systemctl start/stop；管理/入口服务受保护）。"""
+    ctx, actor = _require_admin(request)
+    request_id = get_request_id(request)
+    result = ctx.edr.set_controlled_service(payload.unit, payload.action)
+    try:
+        _audit(
+            ctx, actor=actor, action=f"edr.port.{payload.action}",
+            target_type="service", target_id=payload.unit,
+            detail={"ok": bool(result.get("ok")), "state": result.get("state"), "detail": result.get("detail") or result.get("error", "")},
+            request_id=request_id,
+        )
+    except Exception:
+        logger.exception("edr_port_audit_failed request_id=%s", request_id)
+    logger.warning("edr_port_action request_id=%s actor=%s unit=%s action=%s ok=%s", request_id, actor, payload.unit, payload.action, result.get("ok"))
+    notice = (
+        f"已{'开启' if payload.action == 'start' else '关闭'} {payload.unit}（状态：{result.get('state', '—')}）"
+        if result.get("ok") else f"操作未成功：{result.get('error') or result.get('detail') or '未知错误'}"
+    )
+    return JSONResponse(
+        content={"request_id": request_id, "notice": notice, **result},
         headers={"Cache-Control": "no-store"},
     )
 

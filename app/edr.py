@@ -27,6 +27,40 @@ logger = logging.getLogger("risk.edr")
 _SAMPLE_INTERVAL = 15.0
 _SAMPLE_KEEP = 120
 
+# 允许从 EDR 端口页直接开/关的业务服务；管理/入口/远程支撑服务不在其中（避免自锁）。
+CONTROLLED_SERVICES: dict[str, dict[str, Any]] = {
+    "lamio-site.service": {
+        "label": "主站 lamio-site", "ports": [3000],
+        "warning": "关闭后 lamio.site / opanda.tech 等站点将不可用（Caddy 上游断开）；请确认影响。",
+    },
+    "pclass-tcp.service": {
+        "label": "PClass TCP 8444", "ports": [8444],
+        "warning": "关闭将断开 8444 的 PClass TCP 服务（客户端可能不可用）。",
+    },
+    "cvmail-inbound.service": {
+        "label": "cvmail 入站 SMTP 25", "ports": [25],
+        "warning": "关闭后将暂停 lamio.site 的 SMTP 入站邮件接收；请确认。",
+    },
+    "storylnrec.service": {
+        "label": "StoryLnRec Web", "ports": [],
+        "warning": "关闭将影响 StoryLnRec 网站/笔记服务（Caddy 上游）；请确认。",
+    },
+    "storylnrec-upload.service": {
+        "label": "StoryLnRec 上传服务", "ports": [],
+        "warning": "关闭将影响 StoryLnRec 备份/上传接口；请确认。",
+    },
+    "pclass-ai.service": {
+        "label": "PClass AI 后端（按需）", "ports": [],
+        "warning": "当前通常为 disabled/inactive；开启前请确认端口/配置可用。",
+    },
+}
+
+# 明确禁止通过本接口操作的关键服务（仅用于提示/校验；实际 allowlist 是上面的白名单）。
+PROTECTED_UNITS = {
+    "ssh.service", "sshd.service", "caddy.service", "haproxy.service",
+    "risk-engine.service", "risk-admin-gateway.service",
+}
+
 
 def _run(cmd: list[str], timeout: float = 6.0) -> tuple[int, str, str]:
     try:
@@ -256,6 +290,140 @@ class EdrService:
                 names.append(parts[0])
         return names[:120]
 
+    @staticmethod
+    def _pid_unit(pid: int | None) -> str:
+        if not pid:
+            return ""
+        text = _read_text(f"/proc/{int(pid)}/cgroup", limit=8192)
+        found = re.findall(r"([A-Za-z0-9_@.\-]+\.service)", text)
+        # cgroup 可能是 user.slice/.../user@1003.service/app.slice/risk-engine.service；
+        # 取最内层的实际 unit，而不是外层 user manager。
+        return found[-1] if found else ""
+
+    def _process_map(self) -> dict[int, dict[str, Any]]:
+        return {int(row["pid"]): row for row in self._processes(limit=1000, all_count=True)}
+
+    @staticmethod
+    def _split_endpoint(value: str) -> tuple[str, int | None]:
+        try:
+            host, port_s = value.rsplit(":", 1)
+            return host.strip("[]"), int(port_s)
+        except Exception:
+            return value, None
+
+    @staticmethod
+    def _is_local_host(host: str) -> bool:
+        h = (host or "").lower()
+        return h in {"", "*", "0.0.0.0", "::", "[::]", "127.0.0.1", "::1"} or h.startswith("127.") or h.startswith("::ffff:127.")
+
+    def _outbound(self) -> dict[str, Any]:
+        """活跃外联连接及进程/服务/PID 溯源（ss -tnp/-unp，只读；无历史抓包）。"""
+        rows: list[dict[str, Any]] = []
+        seen: set[tuple[Any, ...]] = set()
+        pmap = self._process_map()
+        listening_ports = {int(p["port"]) for p in self._ports() if p.get("port")}
+        for proto, cmd in (
+            ("tcp", ["sudo", "-n", "ss", "-tnpH"]),
+            ("udp", ["sudo", "-n", "ss", "-unpH"]),
+        ):
+            rc, out, _ = _run(cmd, timeout=6)
+            if rc != 0:
+                continue
+            for line in out.splitlines():
+                parts = line.split()
+                if len(parts) < 5:
+                    continue
+                state, local_raw, remote_raw = parts[0], parts[3], parts[4]
+                lhost, lport = self._split_endpoint(local_raw)
+                rhost, rport = self._split_endpoint(remote_raw)
+                if self._is_local_host(rhost) or not rport:
+                    continue
+                # 只保留服务端主动外联：排除以本地监听端口进来的入站会话（如 SSH/HTTP）。
+                if lport in listening_ports:
+                    continue
+                if proto == "tcp" and state not in {"ESTAB", "ESTABLISHED", "SYN-SENT", "SYN-RECV"}:
+                    continue
+                proc_text = " ".join(parts[5:]) if len(parts) > 5 else ""
+                m = re.search(r'users:\(\("([^"]+)",pid=(\d+)', proc_text)
+                process = m.group(1) if m else ""
+                pid = int(m.group(2)) if m else None
+                info = pmap.get(pid or -1, {})
+                unit = self._pid_unit(pid)
+                exe = ""
+                if pid:
+                    try:
+                        exe = os.readlink(f"/proc/{pid}/exe")
+                    except OSError:
+                        exe = ""
+                key = (proto, local_raw, remote_raw, pid, state)
+                if key in seen:
+                    continue
+                seen.add(key)
+                rows.append({
+                    "proto": proto, "state": state, "local": local_raw,
+                    "remote": remote_raw, "remote_host": rhost, "remote_port": rport,
+                    "process": process or info.get("command", ""), "pid": pid,
+                    "user": info.get("user", ""), "unit": unit,
+                    "exe": exe, "command": info.get("command", ""),
+                    "args": info.get("args", ""),
+                })
+        rows.sort(key=lambda r: (r.get("unit", ""), r.get("process", ""), str(r.get("remote"))))
+        return {
+            "generated_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+            "count": len(rows),
+            "connections": rows[:200],
+            "note": "仅当前活跃的外联 TCP/UDP 连接（ss）；溯源到进程/PID/用户/systemd unit/可执行路径；无历史 conntrack/pcap（需 root agent）。",
+        }
+
+    def controlled_services(self) -> list[dict[str, Any]]:
+        live_ports = self._ports()
+        out: list[dict[str, Any]] = []
+        for unit, meta in CONTROLLED_SERVICES.items():
+            rc, raw, _ = _run(["systemctl", "show", unit, "-p", "ActiveState", "-p", "SubState", "-p", "MainPID", "-p", "Description", "--no-pager"], timeout=5)
+            info: dict[str, str] = {}
+            for line in raw.splitlines():
+                if "=" in line:
+                    k, v = line.split("=", 1)
+                    info[k.strip()] = v.strip()
+            main_pid = None
+            try:
+                main_pid = int(info.get("MainPID", "0")) or None
+            except ValueError:
+                pass
+            live = [p["port"] for p in live_ports if p.get("pid") == main_pid and main_pid]
+            ports = sorted(set(int(x) for x in (meta.get("ports") or [])) | set(live))
+            out.append({
+                "unit": unit, "label": meta.get("label", unit), "ports": ports,
+                "active_state": info.get("ActiveState", "unknown"),
+                "sub_state": info.get("SubState", ""), "main_pid": main_pid,
+                "description": info.get("Description", ""),
+                "warning": meta.get("warning", ""),
+                "allowed": True,
+            })
+        return out
+
+    def set_controlled_service(self, unit: str, action: str) -> dict[str, Any]:
+        """仅允许对白名单业务服务执行 start/stop；不会操作 ssh/caddy/haproxy/risk-engine/gateway。"""
+        if unit in PROTECTED_UNITS or unit not in CONTROLLED_SERVICES:
+            return {"ok": False, "unit": unit, "action": action, "error": "该服务受保护或不在 EDR 可控白名单中（需 root agent/人工处理）"}
+        if action not in {"start", "stop"}:
+            return {"ok": False, "unit": unit, "action": action, "error": "无效动作"}
+        meta = CONTROLLED_SERVICES[unit]
+        rc, out, err = _run(["sudo", "-n", "systemctl", action, unit], timeout=20)
+        time.sleep(0.5)
+        rc2, state, _ = _run(["systemctl", "is-active", unit], timeout=5)
+        state = state.strip() or "unknown"
+        expected = "active" if action == "start" else "inactive"
+        ok = rc == 0 and (state == expected or (action == "stop" and state not in {"active", "activating"}))
+        detail = (err or out or "").strip().replace("\n", " ")[:300]
+        if not detail and rc == 0:
+            detail = "systemctl " + action + " 成功"
+        return {
+            "ok": bool(ok), "unit": unit, "action": action, "state": state,
+            "detail": detail, "warning": meta.get("warning", ""),
+            "ports": meta.get("ports", []),
+        }
+
     def snapshot(self) -> dict[str, Any]:
         self._ensure_sampler()
         mem = _meminfo()
@@ -270,6 +438,9 @@ class EdrService:
         except Exception:
             load = []
         ports = self._ports()
+        for p in ports:
+            p["unit"] = self._pid_unit(p.get("pid"))
+            p["controllable"] = p["unit"] in CONTROLLED_SERVICES
         return {
             "generated_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
             "host": {
@@ -283,6 +454,8 @@ class EdrService:
             "disk": disk,
             "ports": ports,
             "public_ports": [p for p in ports if p["public"]],
+            "controlled_services": self.controlled_services(),
+            "outbound": self._outbound(),
             "firewall": self._firewall(),
             "processes_top": self._processes(12),
             "process_count": sum(1 for p in os.listdir("/proc") if p.isdigit()) if os.path.isdir("/proc") else None,
@@ -370,6 +543,11 @@ class EdrService:
         if 25 in by_port:
             add("public-smtp-25", "公网 SMTP (25)", "warn", "low", "邮件入站服务对公网开放",
                 "保留业务所需时，建议限速、反垃圾/SPF/DKIM 校验与日志监控。")
+        hb_ports = sorted(p for p in by_port if 21115 <= p <= 21119)
+        if hb_ports:
+            add("public-rustdesk-relay", "RustDesk 中继端口公网开放", "warn", "medium",
+                "公网监听: " + ", ".join(str(p) for p in hb_ports),
+                "如非必要，将 21115-21119 限制到管理员/受信来源或仅内网使用；EDR 已识别 hbbs/hbbr。")
         if not by_port:
             add("public-ports", "公网监听端口", "pass", "info", "未发现非回环监听端口", "保持最小暴露面。")
 

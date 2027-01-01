@@ -291,6 +291,15 @@ class ShieldInput(BaseModel):
     message: str | None = Field(default=None, max_length=300)
 
 
+class EdrPortActionInput(BaseModel):
+    """EDR 端口开启/关闭输入（只允许预置可控服务）。"""
+
+    model_config = ConfigDict(extra="forbid")
+
+    unit: str = Field(min_length=1, max_length=100)
+    action: str = Field(pattern=r"^(start|stop)$")
+
+
 class ReviewInput(BaseModel):
     model_config = ConfigDict(extra="forbid")
 

@@ -9,7 +9,8 @@
 | 功能 | 实现 | 说明 |
 | --- | --- | --- |
 | 防火墙 | `GET /admin/api/edr/overview` → `firewall` | `sudo -n ufw status verbose` 只读；当前 UFW=inactive 会标 fail |
-| 端口只读管理 | `overview.ports` / `public_ports` | `sudo -n ss -ltnpH` 解析端口、地址、进程、PID、是否公网；**不修改端口** |
+| 端口管理（只读清单 + 白名单开关） | `overview.ports` / `public_ports` / `controlled_services`；`POST /admin/api/edr/ports/action` | 解析端口、地址、进程、PID、systemd unit、是否公网；白名单业务服务支持 `systemctl start/stop`（写审计）；ssh/Caddy/HAProxy/Risk Engine/网关等受保护 |
+| 外联访问溯源 | `overview.outbound` | `ss -tnp/-unp` 解析当前活跃主动外联 TCP/UDP → 进程/PID/用户/systemd unit/可执行路径/命令行；排除本地监听端口的入站会话；无历史 conntrack/pcap |
 | 基本内存监控 | `overview.memory`、`disk`、`host.loadavg`、`behavior.samples` | `/proc/meminfo`、`/proc/loadavg`、`shutil.disk_usage`；守护线程每 15s 采样（最多 120 点，保留 30 分钟） |
 | 行为监控 | `overview.processes_top`、`failed_logins`、`services_running`、`behavior` | Top 进程（ps）、SSH 近 24h 登录失败（journalctl）、运行服务列表；**无 syscall/eBPF/进程内存读取** |
 | 薄弱设置扫描 | `GET /admin/api/edr/weak-settings` | 只读基线：SSH root/密码/X11、UFW、公网 22/3389/42744/42719/25 等、sudo 范围、systemd 沙箱、sysctl、家目录权限、fail2ban、登录失败、ADMIN_TOKEN 长度、内存/磁盘等 |
@@ -22,6 +23,7 @@
 - `GET /admin/api/edr/overview`：总览（host/memory/disk/ports/firewall/processes_top/failed_logins/behavior/signatures/weak）。
 - `GET /admin/api/edr/weak-settings`：薄弱设置检查明细（`pass/warn/fail/unknown` + severity + 建议）。
 - `POST /admin/api/edr/scan-signatures`：AC 扫描进程命令行 + 近 24h SSH 日志（最多返回 50 条命中，需人工复核）。
+- `POST /admin/api/edr/ports/action {"unit":"lamio-site.service","action":"start|stop"}`：仅允许白名单业务服务（lamio-site/pclass-tcp/cvmail-inbound/storylnrec/storylnrec-upload/pclass-ai）；每个动作写 `edr.port.start/stop` 审计；受保护服务（ssh/caddy/haproxy/risk-engine/gateway）返回拒绝。
 
 所有 API 需管理员鉴权（网关会话/后台登录）；`/admin/edr` 页面同样受管理面 IP 守卫与网关保护。
 
@@ -55,13 +57,15 @@
   - warn：SSH X11Forwarding=yes、公网 22、公网管理网关 42719、公网 PClass 8444、公网 SMTP 25、systemd 沙箱弱（lamio-site/storylnrec）、SSH 24h 登录失败 119（116 invalid + 3 failed）；
 - AC 特征库：1847 条（local 42、signature-base c2 1792、keywords 13）；扫描 143 个进程、2000 行 SSH 日志，命中 0 条；
 - 评分主防验证：UA `sqlmap/1.7` 命中 `signature_match` → `action=block`；
-- 服务测试：**64 passed**（含 `tests/test_edr.py`）。
+- 端口 unit 映射后（截取 /proc/PID/cgroup 最内层 unit）：风险引擎=risk-engine.service、网关=risk-admin-gateway.service、Caddy/HAProxy/sshd 等均标为受保护；可控服务为 lamio-site、pclass-tcp(8444)、cvmail-inbound(25)、storylnrec(3100)、storylnrec-upload(3050)、pclass-ai(8081/8443)。只读展示，不自动开关。
+- 外联溯源：`ss` 活跃外联会排除本地监听端口的入站连接（如 SSH/HTTP），保留进程主动外联；每条含协议/状态/本地/远端/进程/PID/用户/unit/exe/args。
+- 服务测试：**66 passed**（含 `tests/test_edr.py`；新增端口动作白名单/受保护拒绝/mock systemctl 审计测试）。
 
 > 该 21:24 的 119 条 SSH 登录失败中，大部分是互联网 Invalid-user 扫描；没有成功密码登录。已做管理员凭据轮换（2027-01-01 21:10 左右）并按疑似攻击演练归档证据。
 
 ## 5. 权限与安全边界（必须知道）
 
-1. **当前无 root**：本 EDR 是只读；无法启用/修改 UFW、无法关闭端口、无法停/启非 systemd 进程、无法读其他用户进程内存、无法写文件完整性监控/内核模块。
+1. **当前无 root**：EDR 只读 + 仅通过 `sudo -n systemctl` 对白名单业务服务做 start/stop（不直接改 UFW/端口绑定，不读他人内存）；无法写内核/文件完整性；受保护入口服务不可通过 EDR 关闭。
 2. **深度 EDR 能力需要 root 侧 `lamio-shield-agent`**（systemd + Unix Socket，固定动作白名单）：
    - 防火墙规则（nftables/ufw）与端口启停、fail2ban/SSH 管控；
    - 全服务日志采集、进程树/文件完整性、内存与内核异常；

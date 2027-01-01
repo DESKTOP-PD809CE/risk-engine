@@ -99,14 +99,21 @@
     // ports
     clear($('ports-body'));
     const ports = Array.isArray(d.ports) ? d.ports : [];
-    if (!ports.length) $('ports-body').appendChild(el('tr', null, [el('td', { colspan: '4', text: '未读取到监听端口（可能权限/ss 不可用）' })]));
+    if (!ports.length) $('ports-body').appendChild(el('tr', null, [el('td', { colspan: '6', text: '未读取到监听端口（可能权限/ss 不可用）' })]));
     ports.forEach((p) => {
       const proc = (p.process || '—') + (p.pid ? ' / ' + p.pid : '');
+      const unitText = p.unit || '—';
+      const actionCell = (p.controllable && p.unit)
+        ? el('td', null, [actionButton(p.unit, 'stop', '关闭', p.unit)])
+        : el('td', null, [tag(p.unit ? '受保护' : '不可控', 'info')]);
       $('ports-body').appendChild(el('tr', null, [
         el('td', { text: String(p.port) }), el('td', { text: esc(p.address) }), el('td', { text: esc(proc) }),
-        el('td', null, [tag(p.public ? '公网' : '回环', p.public ? 'warn' : 'ok')]),
+        el('td', { text: esc(unitText) }),
+        el('td', null, [tag(p.public ? '公网' : '回环', p.public ? 'warn' : 'ok')]), actionCell,
       ]));
     });
+    renderControlled(d.controlled_services || []);
+    renderOutbound(d.outbound || {});
 
     // failed logins
     clear($('failed-detail'));
@@ -170,6 +177,60 @@
       el('td', { text: esc(c.title) }), el('td', null, [tag(c.status, c.status)]), el('td', null, [tag(c.severity || '—', c.severity || 'info')]),
       el('td', { text: esc(c.detail) }), el('td', { text: esc(c.recommendation) }),
     ])));
+  }
+
+  function actionButton(unit, action, label, title) {
+    const btn = el('button', { class: 'edr-btn' + (action === 'stop' ? ' danger' : ''), type: 'button', title: title || ('对 ' + unit + ' 执行 ' + action) }, [label]);
+    btn.addEventListener('click', () => void portAction(unit, action));
+    return btn;
+  }
+
+  function renderControlled(list) {
+    const body = $('controlled-body'); clear(body);
+    if (!list.length) { body.appendChild(el('tr', null, [el('td', { colspan: '4', text: '没有可控服务' })])); return; }
+    list.forEach((s) => {
+      const active = s.active_state === 'active';
+      const action = active ? 'stop' : 'start';
+      const ports = (s.ports || []).length ? s.ports.join(', ') : '—';
+      body.appendChild(el('tr', null, [
+        el('td', null, [el('div', { text: esc(s.label || s.unit) }), el('div', { class: 'edr-muted', text: esc(s.unit) })]),
+        el('td', { text: ports }),
+        el('td', null, [tag(active ? '运行中' : (s.active_state || '已停止'), active ? 'ok' : 'warn'), el('div', { class: 'edr-muted', text: esc((s.warning || '').slice(0, 100)) })]),
+        el('td', null, [actionButton(s.unit, action, active ? '关闭' : '开启', s.warning || s.unit)]),
+      ]));
+    });
+  }
+
+  function renderOutbound(out) {
+    const body = $('outbound-body'); clear(body);
+    const conns = out.connections || [];
+    $('outbound-count').textContent = '活跃外联 ' + (out.count !== undefined ? out.count : conns.length) + ' 条';
+    if (out.note) $('outbound-hint').textContent = out.note;
+    if (!conns.length) { body.appendChild(el('tr', null, [el('td', { colspan: '7', text: '当前未发现活跃外联 TCP/UDP 连接（仅当前快照；历史外联需 root agent）。' })])); return; }
+    conns.forEach((c) => {
+      const proc = (c.process || '—') + (c.pid ? ' / ' + c.pid : '');
+      const exe = (c.exe || '') + (c.args ? ' ' + c.args : '');
+      body.appendChild(el('tr', null, [
+        el('td', { text: esc(c.proto + ' / ' + c.state) }), el('td', { text: esc(c.local) }), el('td', { text: esc(c.remote) }),
+        el('td', { text: esc(proc) }), el('td', { text: esc(c.user || '—') }), el('td', { text: esc(c.unit || '—') }),
+        el('td', { text: esc(exe || c.command || '—').slice(0, 320) }),
+      ]));
+    });
+  }
+
+  async function portAction(unit, action) {
+    const verb = action === 'stop' ? '关闭' : '开启';
+    if (!window.confirm('确认对 ' + unit + ' 执行「' + verb + '」？\n这会立即改变该服务对应端口的可用性，并写入审计。')) return;
+    try {
+      const data = await api('/admin/api/edr/ports/action', {
+        method: 'POST', headers: { 'Accept': 'application/json', 'Content-Type': 'application/json' },
+        body: JSON.stringify({ unit, action }),
+      });
+      banner(data.notice || (verb + '操作完成'));
+      setTimeout(() => void refresh(), 900);
+    } catch (err) {
+      banner('操作失败：' + errorText(err));
+    }
   }
 
   function renderSignatures(result) {

@@ -57,6 +57,10 @@ def test_edr_page_and_readonly_overview(admin_client):
     assert "host" in data and "memory" in data and "firewall" in data
     assert "ports" in data and "processes_top" in data and "behavior" in data
     assert data["signatures"]["loaded"] is True
+    assert isinstance(data.get("controlled_services"), list)
+    assert any(item["unit"] == "pclass-tcp.service" for item in data["controlled_services"])
+    assert isinstance(data.get("outbound"), dict)
+    assert "connections" in data["outbound"]
     weak = data["weak"]
     assert weak["summary"]
     assert len(weak["checks"]) >= 10
@@ -77,3 +81,38 @@ def test_edr_apis_require_admin(client):
     assert fresh.get("/admin/api/edr/overview").status_code == 401
     assert fresh.get("/admin/api/edr/weak-settings").status_code == 401
     assert fresh.post("/admin/api/edr/scan-signatures").status_code == 401
+
+
+def test_edr_port_action_protected_units_and_validation(admin_client):
+    for unit in ("ssh.service", "caddy.service", "haproxy.service", "risk-engine.service", "risk-admin-gateway.service", "../x"):
+        response = admin_client.post("/admin/api/edr/ports/action", json={"unit": unit, "action": "stop"})
+        assert response.status_code == 200, response.text
+        assert response.json()["ok"] is False, unit
+        assert "受保护" in response.json()["error"] or "白名单" in response.json()["error"] or "无效" in response.json()["error"]
+    bad = admin_client.post("/admin/api/edr/ports/action", json={"unit": "pclass-tcp.service", "action": "restart"})
+    assert bad.status_code == 400
+
+
+def test_edr_port_action_allowed_unit_uses_allowlisted_systemctl(admin_client, monkeypatch):
+    import app.edr as edr_mod
+
+    calls = []
+
+    def fake_run(cmd, timeout=6):
+        calls.append(list(cmd))
+        if cmd[:4] == ["sudo", "-n", "systemctl", "stop"]:
+            return 0, "", ""
+        if cmd[:2] == ["systemctl", "is-active"]:
+            return 3, "inactive\n", ""
+        return 1, "", "unexpected"
+
+    monkeypatch.setattr(edr_mod, "_run", fake_run)
+    response = admin_client.post("/admin/api/edr/ports/action", json={"unit": "lamio-site.service", "action": "stop"})
+    assert response.status_code == 200, response.text
+    data = response.json()
+    assert data["ok"] is True, data
+    assert data["unit"] == "lamio-site.service"
+    assert data["state"] == "inactive"
+    assert ["sudo", "-n", "systemctl", "stop", "lamio-site.service"] in calls
+    items = admin_client.get("/admin/api/audit").json()["items"]
+    assert any(item["action"] == "edr.port.stop" and item["target_id"] == "lamio-site.service" for item in items)
