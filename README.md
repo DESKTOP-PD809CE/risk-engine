@@ -1,5 +1,9 @@
 # 观澜 · 反爬虫行为风险引擎（Risk Engine）
 
+[![License: MITNC-1.0](https://img.shields.io/badge/License-MITNC--1.0-red.svg)](LICENSE)
+
+> 许可证：**MITNC-1.0（MIT + No Claude）** — 源码可用（Source-Available），非 OSI 开源；`NC` 指 *No Claude*，不是 NonCommercial。详见 [LICENSE](LICENSE) 与第 14 节。
+
 > 方案二：独立 Risk Engine 微服务。网关插件 / Sidecar / 业务中间件在请求进入业务前同步调用，获得风险分与动作（`allow` / `challenge` / `throttle` / `block`），并提供申诉工单、人工审核、策略热更新、ONNX 模型预留与完整审计。
 
 - **技术栈**：Python 3.11+、FastAPI + Uvicorn、Pydantic v2、Redis（可选，可自动降级）、SQLite（WAL）、ONNX Runtime、原生 HTML/CSS/JS（无构建链、无 CDN）
@@ -871,6 +875,7 @@ risk-engine/
 ├── requirements.txt / requirements-dev.txt
 ├── start.sh / start.ps1
 ├── pytest.ini
+├── LICENSE                # MITNC-1.0（MIT + No Claude，源码可用）
 └── README.md
 ```
 
@@ -920,4 +925,11 @@ risk-engine/
 
 ---
 
-**许可/使用说明**：本仓库为交付实现示例；生产使用前请完成 9.4/9.5 的 Docker/Redis 实测、业务流量校准、密钥管理与安全评审。
+## 14. 许可协议（MITNC-1.0）
+
+本项目采用 **MIT + NO CLAUDE License（MITNC-1.0）**，SPDX 标识：`LicenseRef-MITNC-1.0`。完整条款以根目录 [LICENSE](LICENSE) 为准（Copyright (c) 2026 DESKTOP-PD809CE）。
+
+- **NC = No Claude，不是 NonCommercial**：除“被排除方”（Excluded Party）外，任何个人或实体均可免费使用、复制、修改、合并、发布、分发、再许可和销售本项目，**包括商业用途**；须保留版权声明、完整许可证（含第 2 节 NO CLAUDE EXCLUSION）及 SPDX/权利管理信息，衍生作品与再分发须继续受第 2 节约束。
+- **被排除方**：指 Anthropic, PBC 及其关联方（控制、被控制或共同控制超过 50% 投票权或管理权）、代表其行事的董事/高管/员工/承包商/代理，以及由其实控或运营的爬虫、抓取/训练/评测管线、模型、产品或自动化系统（包括 Claude、Claude Code、ClaudeBot、Claude-Web、Claude-User、Claude-SearchBot、anthropic-ai 及后续/内部研究模型）。被排除方不获任何权利，包括访问、复制、抓取、索引、训练、微调、蒸馏、评测、基准测试、生成合成数据、修改、分发或使用等，并明确保留文本与数据挖掘权利（含 EU DSM 指令 Art. 4(3)）；具体定义、无转授权、独立用户、终止与可分割性规则见 `LICENSE` 第 2 节。
+- **性质**：MITNC-1.0 是 **源码可用（Source-Available）** 许可证，**不是 OSI 认证的开源许可证**，也不是 FSF 自由软件许可证；许可证文本来自 [the-shop/mitnc v1.0](https://github.com/the-shop/mitnc/blob/v1.0/LICENSE)，仅将版权人替换为本项目版权人。
+- **生产使用提示**：本仓库为交付实现示例；生产使用前请完成 9.4/9.5 的 Docker/Redis 实测、业务流量校准、密钥管理与安全评审。
