@@ -4,11 +4,11 @@
 
 > 许可证：**MITNC-1.0（MIT + No Claude）** — 源码可用（Source-Available），非 OSI 开源；`NC` 指 *No Claude*，不是 NonCommercial。详见 [LICENSE](LICENSE) 与第 14 节。
 
-> 方案二：独立 Risk Engine 微服务。网关插件 / Sidecar / 业务中间件在请求进入业务前同步调用，获得风险分与动作（`allow` / `challenge` / `throttle` / `block`），并提供申诉工单、人工审核、策略热更新、ONNX 模型预留与完整审计。
+> 方案二：独立 Risk Engine 微服务。网关插件 / Sidecar / 业务中间件在请求进入业务前同步调用，获得风险分与动作（`allow` / `challenge` / `throttle` / `block`），并提供申诉工单、人工审核、策略热更新、ONNX 模型编排、紧急关停/维护窗口与完整审计。
 
 - **技术栈**：Python 3.11+、FastAPI + Uvicorn、Pydantic v2、Redis（可选，可自动降级）、SQLite（WAL）、ONNX Runtime、原生 HTML/CSS/JS（无构建链、无 CDN）
-- **在线低延迟 + 可降级**：规则 + 轻量序列特征 + 可插拔 ONNX；模型缺失/加载失败自动回退规则；Redis 不可用自动回退进程内 LRU 并明确告警；登录/支付默认 fail-closed，普通浏览 fail-open + 兜底限流
-- **可运营**：管理后台（localhost + Token）、申诉页（移动端优先）、人工放行/维持/升级、策略阈值热更新、审计日志、Prometheus 指标
+- **在线低延迟 + 可降级**：9 个核心行为信号 + DoS/CC/NPING 3 个攻击信号 + 轻量 Attention/GRU/Transformer ONNX；模型缺失/加载失败自动回退规则；Redis 不可用自动回退进程内 LRU 并明确告警；登录/支付默认 fail-closed，普通浏览 fail-open + 兜底限流
+- **可运营**：管理后台（localhost + Token）、申诉页（移动端优先）、人工放行/维持/升级、策略阈值热更新、审计日志、Prometheus 指标；控制台一键紧急关停（除维护窗口外业务入口全部停止并跳转维护页）
 - **隐私优先**：只接收行为摘要/哈希/统计特征；协议层拒绝原始鼠标轨迹与 Cookie；日志脱敏；证据文件魔数校验与鉴权下载
 
 ---
@@ -34,8 +34,8 @@
                     ┌────────────────────────────────────────────┐
  网关 / Sidecar ───▶│ POST /v1/risk/score                        │
  业务中间件          │  校验 → 场景解析 → 白名单 → 频率计数        │
-                    │  会话历史 → 9 信号规则 ─┐                   │
-                    │  ONNX 序列模型（可选） ──┴▶ 融合 → 阈值动作   │
+                    │  会话历史 → 9 核心 + 3 攻击信号 ─┐          │
+                    │  Attention/GRU ONNX 序列模型（可选）┴▶融合→动作│
                     └──────┬─────────────────────┬───────────────┘
                            │                     │
                    Redis（可选）           SQLite（WAL）
@@ -54,7 +54,7 @@
 3. 按路径推断 `browse` / `login` / `payment`，与调用方声明取更严格者（禁止降级绕过 fail-closed）；
 4. 记录 IP/UA 滑动窗口计数，读取会话最近 N 条行为摘要（TTL 可配，Redis 不可用时内存降级）；
 5. 检查人工白名单（`session` / `fingerprint`，TTL 生效）：命中时保留原分用于审计，动作强制 `allow`；
-6. 规则层计算 9 个信号与原因；模型可用时按权重融合，否则 `final = rule`；
+6. 规则层计算 9 个核心信号 + 3 个攻击信号（DoS/CC/NPING）与原因；模型可用时按权重融合，否则 `final = rule`；
 7. 阈值映射动作，写入判定记录（脱敏），追加会话历史，返回统一 JSON；
 8. 内部异常按场景失败策略处理：`fail_open`（allow + 建议限流）或 `fail_closed`（503）。
 
@@ -64,7 +64,7 @@
 | --- | --- | --- |
 | 未配置 `REDIS_URL` | 直接使用进程内存储，不视为故障 | `/healthz`：`redis.status=disabled`、`backend=memory` |
 | Redis 已配置但不可用 | 自动降级内存 LRU；冷却后自动重连；评分继续 | warning 日志、`/healthz` degraded、`redis_fallbacks_total`、响应 `degraded=true` |
-| 模型目录为空 | 规则评分（正常） | `/healthz`：`model.status=rules_only`、`model_version=rules-fallback` |
+| 无可用模型文件 | 规则评分（正常） | `/healthz`：`model.status=rules_only`、`model_version=rules-fallback` |
 | 模型加载失败 / ONNX Runtime 缺失 | 回退规则评分 | warning 日志、`/healthz` model degraded、响应 `degraded=true` |
 | 单次推理异常或超软超时 | 本次回退规则（30s 内跳过模型） | `model_fallbacks_total`、health/响应 degraded |
 | 评分链路异常（普通浏览） | fail-open：`allow`、`score=0`、`reasons=["degraded_allow"]`、返回 `fallback.rate_limit`；**引擎侧同时按 IP 执行兜底限流**，超过阈值后动作升级为 `throttle`（`reasons=["degraded_throttle"]`）；尽量落库 | `fallback_decisions_total{mode="fail_open"}`、`rate_limited_total{scope="degraded_browse"}` |
@@ -147,9 +147,24 @@ docker compose logs -f api
 
 > 本仓库当前开发环境未安装 Docker，`Dockerfile` / `docker-compose.yml` 未在本机实际构建运行；Python 服务、测试与端到端冒烟已在本机完成。首次在 Docker 环境使用时请按第 9.4 节核对。
 
-### 2.4 可选：启用演示 ONNX 模型
+### 2.4 ONNX 模型：低慢攻击 Attention（默认）与演示模型
 
-模型目录默认没有 `.onnx`，服务使用规则评分。想验证模型加载/融合链路：
+仓库自带已训练的轻量 **低慢攻击 Attention 模型** `models/attention.onnx`（4.4 KB，`attention-v1`）。
+策略 `model.candidates` 默认优先加载它；加载成功后 `/healthz` 显示 `model.status=loaded`、
+`model_version=attention-v1`，评分响应 `model_used=true`。模型缺失/失败自动回退规则分。
+
+Attention 使用合成数据训练（验证集 AUC 1.0000；阈值 0.75 时 recall 0.996 / FPR 0.000），
+**仅用于启动与回归；生产前须用脱敏真实样本重新校准**。详见 [docs/ATTENTION_MODEL.md](docs/ATTENTION_MODEL.md)。
+
+想重新训练：
+
+```bash
+python scripts/generate_low_freq_data.py --out data/low_freq_samples.jsonl --n 6000 --seed 42
+python scripts/train_attention.py --data data/low_freq_samples.jsonl \
+  --epochs 60 --out models/attention.onnx --metrics-out models/attention_metrics.json
+```
+
+也可以生成未训练的 GRU/Transformer 演示模型验证契约与回退链路：
 
 ```bash
 pip install -r requirements-dev.txt     # 额外安装 onnx（onnxruntime 已在运行依赖中）
@@ -159,9 +174,10 @@ curl -sS -X POST http://127.0.0.1:8080/admin/policy/reload \
   -H "Authorization: Bearer $ADMIN_TOKEN"
 ```
 
-或访问管理后台「策略与模型」点击「从文件重载」。`/healthz` 将显示 `model.status=loaded`、`model_version=gru-v1`，评分响应 `model_used=true`。
+或访问管理后台「策略与模型」点击「从文件重载」。若 `attention.onnx` 存在会优先加载；
+否则按候选顺序加载 `gru.onnx` / `transformer.onnx`。
 
-> 演示模型仅用于契约验证（未训练），不要用于生产判定。真实训练流程见 [models/README.md](models/README.md) 与 `scripts/train_gru.py`。
+> 演示 GRU/Transformer 仅用于契约验证（未训练），不要用于生产判定。真实训练流程见 [models/README.md](models/README.md)。
 
 ---
 
@@ -258,7 +274,7 @@ curl -sS http://127.0.0.1:8080/healthz
   },
   "database": {"status": "ok"},
   "policy": {
-    "version": "2026.12.30.1", "rule_version": "2026.12.30.1",
+    "version": "2027.01.01.1", "rule_version": "2027.01.01.1",
     "model_version": "rules-fallback", "source": "file"
   },
   "degraded": false,
@@ -349,9 +365,9 @@ curl -sS -X POST http://127.0.0.1:8080/v1/risk/score \
   "ttl_seconds": 0,
   "appeal_url": "/appeal?request_id=req-0f3a...",
   "scene": "browse",
-  "rule_version": "2026.12.30.1",
+  "rule_version": "2027.01.01.1",
   "model_version": "rules-fallback",
-  "policy_version": "2026.12.30.1",
+  "policy_version": "2027.01.01.1",
   "model_used": false,
   "allowlisted": false,
   "degraded": false
@@ -380,9 +396,9 @@ done
   "ttl_seconds": 60,
   "appeal_url": "/appeal?request_id=req-...",
   "scene": "browse",
-  "rule_version": "2026.12.30.1",
+  "rule_version": "2027.01.01.1",
   "model_version": "rules-fallback",
-  "policy_version": "2026.12.30.1",
+  "policy_version": "2027.01.01.1",
   "model_used": false,
   "allowlisted": false,
   "degraded": false
@@ -522,6 +538,8 @@ curl -sS http://127.0.0.1:8080/v1/appeal/AP-20261230-7KQ2MX
 | GET | `/admin/api/policy` | 当前策略/模型状态、候选模型（仅文件名） |
 | PUT | `/admin/api/policy` | 调整阈值 / 动作 TTL / 失败策略 / 权重；自动版本递增、原子写盘、审计 |
 | POST | `/admin/policy/reload` | 从文件重载策略与模型（失败保留旧策略） |
+| GET | `/admin/api/emergency` | 查询紧急关停/维护模式状态 |
+| POST | `/admin/api/emergency` | 开启/关闭紧急关停：`{"enabled":true,"message":"可选维护文案"}`；写审计 |
 | GET | `/admin/api/audit` | 审计日志分页 |
 
 **curl 管理示例**
@@ -564,6 +582,13 @@ curl -sS -X PUT "$BASE/admin/api/policy" \
 # 从文件重载策略/模型
 curl -sS -X POST "$BASE/admin/policy/reload" -H "$AUTH"
 
+# 紧急关停（业务入口停止，页面请求跳转 /maintenance；管理台/健康检查/指标保持可用）
+curl -sS -X POST "$BASE/admin/api/emergency" -H "$AUTH" \
+  -H 'Content-Type: application/json' -d '{"enabled":true,"message":"系统维护升级，预计 10 分钟"}'
+# 恢复业务
+curl -sS -X POST "$BASE/admin/api/emergency" -H "$AUTH" \
+  -H 'Content-Type: application/json' -d '{"enabled":false}'
+
 # 审计日志
 curl -sS "$BASE/admin/api/audit?page=1&page_size=20" -H "$AUTH"
 ```
@@ -577,7 +602,7 @@ curl -sS "$BASE/admin/api/audit?page=1&page_size=20" -H "$AUTH"
 - 所有审核/放行/策略/登录操作写审计；审计与业务更新在同一 SQLite 事务内。
 - 字段别名兼容：审核 `action` 可用 `decision`/`result`，并接受 `release|approve|allow|pass`、`uphold|reject|maintain`、`escalate|manual` 以及中文“放行/维持原判/升级人工”；手动放行 TTL 可用 `ttl_seconds` 或 `ttl`。标准写法优先，错误值仍返回 `INVALID_REVIEW_ACTION`。
 
-**策略更新校验**：`0 < challenge < throttle < block < 1`；TTL 0–86400；`fail_mode` 仅 `fail_open|fail_closed`；权重和 0.9–1.1；未知字段/非法值 → 400 `INVALID_POLICY`，旧策略与磁盘文件保持不变。HTTP 接口不能修改模型文件/路径。
+**策略更新校验**：`0 < challenge < throttle < block < 1`；TTL 0–86400；`fail_mode` 仅 `fail_open|fail_closed`；**9 个核心信号权重之和 0.9–1.1**，`dos_flood/cc_attack/nping_attack` 为额外攻击信号权重（0–1）；`attack.*` 阈值成对校验 `warn < max`；`model.candidates` 最多 5 项；未知字段/非法值 → 400 `INVALID_POLICY`，旧策略与磁盘文件保持不变。HTTP 接口不能修改模型文件/路径。
 
 ### 4.7 失败策略（可配）
 
@@ -592,11 +617,26 @@ curl -sS "$BASE/admin/api/audit?page=1&page_size=20" -H "$AUTH"
 - `fail_closed`：返回 503 `RISK_ENGINE_UNAVAILABLE` + `Retry-After`。
 - 登录/支付默认 fail-closed；可在管理后台修改，但将登录/支付改为 fail-open 需自行评估安全风险。
 
+### 4.8 紧急关停 / 维护模式
+
+- 入口：管理控制台顶部 **「紧急关停」** 按钮（二次确认），或 `POST /admin/api/emergency`。
+- 开启后：
+  - `/v1/*` 全部业务接口 → **HTTP 503 `MAINTENANCE`**（含 `retry_after=60`、`maintenance_url=/maintenance`）；
+  - 浏览器访问 `/`、`/appeal` 等页面 → **302 跳转 `/maintenance`** 提示维护；
+  - `/admin*`（恢复操作）、`/maintenance`、`/healthz`、`/metrics`、`/static/*` 保持可用；
+  - 状态写入 `DATA_DIR/maintenance.json`，进程重启后仍生效；`/healthz` 返回 `maintenance.enabled`；
+  - 操作写入审计 `emergency.enable` / `emergency.disable`。
+- 关闭后立即恢复业务；状态文件为 `{"enabled":false,...}`。
+- 部署在隐藏端口网关之后时，网关同时读取该状态文件：除隐藏登录入口、`/admin*`、`/maintenance` 外，所有业务入口也统一跳转维护页（维护窗口 = 隐藏网关端口本身）。
+- 说明：本能力管理的是 **Risk Engine 自身业务入口**；同机其他业务端口（如 80/443 的独立站点）需由宿主机/安全组或各自服务另行关停（当前部署用户无 root 权限，无法代为操作）。
+
 ---
 
 ## 5. 规则、评分与策略
 
-### 5.1 九个信号
+### 5.1 十二个信号（9 个核心 + 3 个攻击）
+
+**核心 9 信号**（按权重归一化求和，保持原有语义）：
 
 | 信号 | 默认权重 | 判定要点 | 原因码 |
 | --- | --- | --- | --- |
@@ -610,12 +650,25 @@ curl -sS "$BASE/admin/api/audit?page=1&page_size=20" -H "$AUTH"
 | `proxy_signals` | 0.08 | Tor=1.0；proxy_score；机房 .55；匿名 .5；XFF 多跳；Via/Forwarded/VPN .35；取最大 + 0.15×其余 | `proxy_signals` |
 | `automation` | 0.10 | 自动化 UA（python-requests/curl/HeadlessChrome/bot/Selenium…）0.9；webdriver/headless=1.0；空 UA=0.35 | `automation_detected` |
 
+**攻击信号**（额外叠加；权重 0–1，不参与核心归一化；触发阈值 0.5）：
+
+| 信号 | 默认权重 | 判定要点 | 原因码 |
+| --- | --- | --- | --- |
+| `dos_flood` | 0.55 | 单 IP 10s 突发（12→40）、60s 频率（45→180）；站点 `global_qps`（40→200）/`burst_ratio`（2→8）；L3/L4 `icmp_pps/udp_pps/syn_pps` 洪泛 | `dos_flood` |
+| `cc_attack` | 0.55 | 聚合 `path_qps`（15→80）、`distinct_ips_1m`/`distinct_sessions_1m`（30→200）形成强度；`path_concentration`/`ua_concentration`/`new_session_ratio`（0.55→0.95）形成形态；`0.7×强度 + 0.3×形态`；无聚合遥测时仅凭形态最多 0.3，不误报 | `cc_attack` |
+| `nping_attack` | 0.50 | `nping_detected=true` 直接 1.0；否则取 ICMP/UDP/SYN pps、`distinct_ports`、`fragment_ratio`、`port_scan_score` 的最大归一化值 | `nping_attack` |
+
+> 新增可选输入：`aggregate_signals`（站点/路径聚合 QPS、独立 IP/会话、集中度、新会话占比、突增倍数等）与 `network_signals`（ICMP/UDP/SYN pps、独立端口、分片占比、端口扫描评分、NPING 签名）。都省略时完全向后兼容，不影响原有请求。
+>
+> 低慢攻击（长间隔、单点弱证据）不依赖上述阈值，由 **Attention 序列模型**补充识别（见第 6 节）。
+
 > 规则是启发式基线，**不是**唯一防线；实际部署请结合业务日志、申诉结果持续调权/调阈值。原因码与文案集中在 `app/constants.py`。
 
 ### 5.2 公式与动作
 
 ```
-rule_score = Σ (weight_i / Σweight) × signal_i
+core_score = Σ_{i∈9 核心} (weight_i / Σweight_core) × signal_i
+rule_score = clamp(core_score + Σ_{j∈{dos_flood, cc_attack, nping_attack}} weight_j × signal_j)
 final_score = rule_score                              # 模型未加载/未使用
             = rule_score × (1 - model.weight) + model_score × model.weight
 action = block      if score >= block
@@ -635,12 +688,15 @@ action = block      if score >= block
 | 单次零交互 API 访问 | 0.11 | allow |
 | 连续 10 次快速 API（50ms、零交互、同路径） | 0.48 | challenge |
 | 探测 `/.env` + webdriver + Tor + 90% 失败率 + 零交互 | 0.56 | challenge |
+| 站点 QPS 250 + 突增 10× / SYN 3000pps | ≥0.55 | challenge |
+| CC 聚合：path_qps 120 + 300 IP + 热点集中 0.98 | ≥0.55 | challenge |
+| NPING：icmp_pps 5000 / 端口扫描 150 端口 | ≥0.50 | challenge |
 | 多信号叠加（高频 + 指纹变化 + 高失败 + Tor + 自动化…） | ≥0.85 | block |
 
 ### 5.3 策略文件与热更新
 
 - 文件：`policies/rules.json`（字段/约束见 [policies/README.md](policies/README.md)）。
-- 管理端 `PUT /admin/api/policy`：调整 `thresholds`、`action_ttl_seconds`、`fail_mode`、`weights`；服务端合并 → 校验 → 原子写盘（临时文件 + `os.replace`）→ 切换内存 → 审计 → 自动递增版本（如 `2026.12.30.2`）。
+- 管理端 `PUT /admin/api/policy`：调整 `thresholds`、`action_ttl_seconds`、`fail_mode`、`weights`、`attack`；服务端合并 → 校验 → 原子写盘（临时文件 + `os.replace`）→ 切换内存 → 审计 → 自动递增版本（如 `2027.01.01.2`）。
 - `POST /admin/policy/reload`：从文件重载策略与模型；校验失败返回 400 且旧策略继续生效。
 - 版本：`rule_version` / `policy_version` 随每次评分响应返回；模型版本为 `gru-v1` 等或 `rules-fallback`。回滚=恢复旧策略文件并 reload（或 PUT 回旧阈值），模型回滚=替换 `.onnx` + reload。
 - 权重/阈值修改后建议重跑 `pytest` 并重新做离线评估。
@@ -649,11 +705,12 @@ action = block      if score >= block
 
 ## 6. 模型预留与迭代
 
-- **目录**：`models/`，默认探测 `gru.onnx` → `transformer.onnx`（可在策略 `model.candidates` 调整，仅允许模型目录下的 `.onnx` 文件名）。
+- **目录**：`models/`，默认探测 `attention.onnx` → `gru.onnx` → `transformer.onnx`（可在策略 `model.candidates` 调整，仅允许模型目录下的 `.onnx` 文件名）。`attention.onnx` 随仓库提供并默认加载。
 - **I/O 契约**：输入 `input` `[1, seq_len(10), feature_dim(8)]` float32；输出 `score` `[1,1]` 异常 logit（在线 sigmoid）或 `[1,2]` 二分类 logits（softmax 取异常类）。特征顺序见 `app/features.py`（间隔压力、无鼠标、速度异常、无交互、API 路径、指纹变化、失败、自动化）。
-- **加载**：启动/重载时探测文件、创建 CPU ONNX Runtime 会话、校验 I/O 形状与单次 dummy 推理；优先 GRU，失败自动试 Transformer；全部失败则规则回退并在 `/healthz` 标记 `degraded`。
+- **加载**：启动/重载时探测文件、创建 CPU ONNX Runtime 会话、校验 I/O 形状与单次 dummy 推理；按候选顺序优先 Attention，失败自动试 GRU / Transformer；全部失败则规则回退并在 `/healthz` 标记 `degraded`。
 - **推理保护**：单线程 CPU；软超时 `model.timeout_ms`（默认 50ms，超时丢弃结果并回退）；推理异常只影响本次并 30s 内跳过模型；绝不使评分请求失败。
 - **融合**：默认 `model.weight=0.35`；模型分 ≥0.75 追加 `model_anomaly` 原因。可通过策略调整权重/阈值。
+- **低慢攻击 Attention（默认、已训练）**：`scripts/generate_low_freq_data.py` 合成 6000 条正常/低慢样本；`scripts/train_attention.py` 用纯 NumPy 训练单头自注意力（929 参数，AUC 1.0；阈值 0.75 时 recall 0.996 / FPR 0.000），导出 `models/attention.onnx` 并用 onnxruntime 与 NumPy 对齐（最大误差 4e-6）。详见 [docs/ATTENTION_MODEL.md](docs/ATTENTION_MODEL.md)。
 - **演示模型**：
   ```bash
   pip install -r requirements-dev.txt
@@ -674,6 +731,7 @@ action = block      if score >= block
 - **判定记录**：分页、动作筛选、关键字搜索；展开查看行为摘要与 9 项信号；**手动放行**（备注 + TTL，写入 session/fingerprint 白名单）。
 - **申诉工单**：状态筛选、分页；详情展示联系方式、说明、关联判定、证据下载；审核三动作（放行 / 维持原判 / 升级人工）+ 备注；终态禁用。
 - **策略与模型**：阈值、动作 TTL、失败策略编辑保存；查看权重、版本、模型状态/候选；从文件重载。
+- **攻击面与紧急关停**：判定/申诉支持 DoS、CC、NPING 原因标签与新增分项信号；顶部提供「紧急关停 / 恢复业务」按钮与维护模式告警条（隐藏端口网关/维护页见部署说明）。
 - **审计日志**：分页查看登录/审核/放行/策略等操作，含操作者、目标、request_id、脱敏详情。
 - 视觉：深色高密度控制台（桌面优先，窄屏可用），无外部资源；所有数据经 DOM API/转义渲染。
 
@@ -734,7 +792,7 @@ pip install -r requirements-dev.txt
 pytest -q
 ```
 
-当前结果：**41 passed**（Python 3.12；Redis 协议路径/降级/恢复、ONNX 导出与加载、降级兜底限流均覆盖；测试数据写在项目内 `tests/_tmp/` 并自动清理）。
+当前结果：**52 passed**（Python 3.12；Redis 协议路径/降级/恢复、ONNX 导出/Attention 加载与排序、DoS/CC/NPING 规则、紧急关停/维护模式、降级兜底限流均覆盖；测试数据写在项目内 `tests/_tmp/` 并自动清理）。
 
 ### 9.2 测试覆盖矩阵
 
@@ -745,7 +803,9 @@ pytest -q
 | `tests/test_admin.py` | 页面与登录/登出/Cookie 属性；Bearer/X-Admin-Token；未设 Token 仅本机；远程访问拒绝与显式放开；登录限流；Origin CSRF 校验；概览计数/动作分布；判定分页/筛选/搜索/非法参数；审核 release/uphold/escalate 全流程与白名单生效、终态 409；手动放行；策略 GET/PUT/校验失败/文件重载/损坏回滚；审计日志；审核/TTL 别名 |
 | `tests/test_resilience.py` | Redis 不可用自动降级（health/响应/指标/日志/内存会话仍工作/不泄露地址）；内存 LRU 淘汰、TTL、滑动窗口；browse fail-open 与 login/payment fail-closed；fail-open 引擎侧兜底限流（超阈值 → throttle/degraded_throttle、落库与指标）；未捕获异常 500 安全 JSON（含 X-Request-ID/CSP）；无 Redis 配置时 disabled |
 | `tests/test_redis_live.py` | 内置极简 RESP2 测试服务器（`tests/mini_redis.py`）验证 redis-py 真实协议：会话 RPUSH/LTRIM/EXPIRE/LRANGE、滑动窗口 ZADD/ZREMRANGEBYSCORE/ZCARD、Redis 历史驱动指纹识别、停服自动降级、冷却后自动重连恢复、指标变化 |
-| `tests/test_model.py` | 空模型目录 → rules_only；导出 `gru.onnx` 后热重载 → loaded/model_used；transformer 候选；损坏模型回退与告警；推理异常回退且不泄露、指标记录 |
+| `tests/test_model.py` | 空模型目录 → rules_only；导出 `gru.onnx` 后热重载 → loaded/model_used；transformer 候选；随仓库 `attention.onnx` 自动加载且低慢攻击序列得分显著高于正常序列；损坏/推理异常模型回退且不泄露、指标记录 |
+| `tests/test_attack_rules.py` | DoS 站点 QPS/网络洪泛；CC 多 IP/热点集中；NPING ICMP/端口扫描；仅形态不误报；新字段严格校验 |
+| `tests/test_emergency.py` | 紧急关停：API 503 MAINTENANCE、页面 302 维护页、管理/健康/指标可用；状态持久化；未登录拒绝写操作 |
 
 ### 9.3 端到端冒烟（真实 Uvicorn）
 
@@ -842,7 +902,8 @@ risk-engine/
 │   ├── constants.py       # 动作/状态/原因/文案常量
 │   ├── metrics.py         # Prometheus 文本指标与 HTTP 指标中间件
 │   ├── policy.py          # 策略校验、原子写盘、热更新、模型编排校验
-│   ├── rules.py           # 9 信号规则引擎与可解释原因
+│   ├── maintenance.py     # 紧急关停/维护模式状态、业务拦截中间件与维护页
+│   ├── rules.py           # 9 核心信号 + DoS/CC/NPING 3 攻击信号与可解释原因
 │   ├── features.py        # 8 维序列特征（模型输入契约）
 │   ├── scorer.py          # ModelManager（ONNX）+ 规则/模型融合
 │   ├── redis_store.py     # Redis + 进程内 LRU 降级
@@ -857,16 +918,19 @@ risk-engine/
 │   ├── rules.json         # 默认策略（阈值/权重/频率/模型/fail_mode）
 │   └── README.md
 ├── models/
-│   └── README.md          # 模型契约；.onnx 默认不随仓库提供
+│   ├── attention.onnx     # 低慢攻击 Attention 模型（attention-v1，约 4.4 KB）
+│   ├── attention_metrics.json
+│   └── README.md          # 模型契约；GRU/Transformer 可选，Attention 随仓库提供
 ├── scripts/
 │   ├── export_onnx.py     # 导出演示 GRU / 小 Transformer ONNX
 │   ├── train_gru.py       # 离线训练占位/骨架
 │   ├── smoke_test.py      # 端到端冒烟（标准库）
 │   └── curl_examples.sh   # 完整 curl 演示
 ├── examples/              # score_normal.json / score_high_freq.json / appeal.json
-├── tests/                 # pytest（41 个用例）+ 极简 RESP 测试服务器 + 辅助
+├── tests/                 # pytest（52 个用例）+ 极简 RESP 测试服务器 + 辅助
 ├── docs/
 │   ├── DESIGN.md          # 架构/评分/降级/安全/扩展点
+│   ├── ATTENTION_MODEL.md # 低慢攻击 Attention 模型卡（数据/指标/灰度/回滚）
 │   ├── FRONTEND_CONTRACT.md
 │   └── FRONTEND_NOTES.md
 ├── Dockerfile
@@ -905,8 +969,8 @@ risk-engine/
 | 要求 | 实现 |
 | --- | --- |
 | 独立 Risk Engine 微服务（FastAPI + Uvicorn） | `app/main.py`、`POST /v1/risk/score`、`python -m app` |
-| 规则层（IP/UA 频率、路径序列、指纹一致性、失败率、代理、自动化等） | `app/rules.py` 9 信号 + 可解释原因 |
-| 轻量模型层（ONNX GRU/Transformer；缺失回退规则） | `app/scorer.py`、`app/features.py`、`scripts/export_onnx.py`、`scripts/train_gru.py`、`models/README.md` |
+| 规则层（IP/UA 频率、路径序列、指纹一致性、失败率、代理、自动化、DoS/CC/NPING） | `app/rules.py` 9 核心 + 3 攻击信号 + 可解释原因 |
+| 轻量模型层（ONNX Attention/GRU/Transformer；缺失回退规则） | `app/scorer.py`、`app/features.py`、`scripts/train_attention.py`、`scripts/generate_low_freq_data.py`、`models/attention.onnx`、`docs/ATTENTION_MODEL.md` |
 | Redis 会话/滑动窗口 + 自动降级告警 | `app/redis_store.py`、health/指标/日志/响应 `degraded` |
 | SQLite 持久化（申诉/审核/审计；预留 PG） | `app/storage.py`（仓储边界可替换） |
 | 前端轻量单页（admin + appeal，无重型构建） | `app/static/**`，FastAPI 托管 |
@@ -920,7 +984,7 @@ risk-engine/
 | 模型目录探测与回退 | `ModelManager`、`/healthz`、模型测试 |
 | Dockerfile / docker-compose（api + redis）/ 本地启动脚本 | 根目录 `Dockerfile`、`docker-compose.yml`、`start.sh`、`start.ps1` |
 | `.env.example`、README（启动/配置/API 示例） | 本文件与 `.env.example` |
-| pytest + 示例 curl | `tests/`（41 passed）、`scripts/curl_examples.sh`、`scripts/smoke_test.py`、`examples/` |
+| pytest + 示例 curl | `tests/`（52 passed）、`scripts/curl_examples.sh`、`scripts/smoke_test.py`、`examples/` |
 | 中文关键逻辑注释、不省略关键实现 | 各模块中文注释；全部功能可运行 |
 
 ---

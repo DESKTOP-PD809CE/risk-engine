@@ -17,6 +17,8 @@ pytest-cache-files-*/
 
 # 模型权重（演示模型可用 scripts/export_onnx.py 生成；生产模型另行管理）
 models/*.onnx
+# 低慢攻击 Attention 轻量模型随仓库提供（约 4 KB），便于开箱加载与回滚
+!models/attention.onnx
 
 # 编辑器 / 系统
 .vscode/

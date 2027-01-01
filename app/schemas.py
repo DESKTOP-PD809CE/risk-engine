@@ -38,6 +38,39 @@ class ProxySignals(BaseModel):
     anonymous: bool = False
 
 
+class AggregateSignals(BaseModel):
+    """边缘/网关聚合的站点级流量特征（DoS / CC 检测用）；没有时可省略。"""
+
+    model_config = ConfigDict(extra="forbid")
+
+    global_qps: float = Field(default=0.0, ge=0.0, le=1_000_000, description="站点总 QPS")
+    path_qps: float = Field(default=0.0, ge=0.0, le=1_000_000, description="当前路径 QPS")
+    distinct_ips_1m: int = Field(default=0, ge=0, le=10_000_000, description="当前路径近 1 分钟独立 IP 数")
+    distinct_sessions_1m: int = Field(default=0, ge=0, le=10_000_000, description="当前路径近 1 分钟独立会话数")
+    path_concentration: float = Field(default=0.0, ge=0.0, le=1.0, description="Top 路径流量占比")
+    ua_concentration: float = Field(default=0.0, ge=0.0, le=1.0, description="Top UA 占比")
+    new_session_ratio: float = Field(default=0.0, ge=0.0, le=1.0, description="新会话占比")
+    burst_ratio: float = Field(default=0.0, ge=0.0, le=1000.0, description="相对基线的流量突增倍数")
+    avg_interval_ms: float | None = Field(default=None, ge=0.0, le=3_600_000, description="聚合法平均请求间隔")
+    requests_per_session_1m: float = Field(default=0.0, ge=0.0, le=1_000_000, description="近 1 分钟每会话请求数")
+
+
+class NetworkSignals(BaseModel):
+    """L3/L4 网络层遥测（NPING / 洪水 / 端口扫描检测用）；由边缘节点提供。"""
+
+    model_config = ConfigDict(extra="forbid")
+
+    icmp_pps: float = Field(default=0.0, ge=0.0, le=1_000_000, description="ICMP 每秒包数")
+    udp_pps: float = Field(default=0.0, ge=0.0, le=1_000_000, description="UDP 每秒包数")
+    syn_pps: float = Field(default=0.0, ge=0.0, le=1_000_000, description="TCP SYN 每秒包数")
+    tcp_pps: float = Field(default=0.0, ge=0.0, le=1_000_000, description="TCP 每秒包数")
+    distinct_ports: int = Field(default=0, ge=0, le=65_535, description="窗口内被探测的独立端口数")
+    fragment_ratio: float = Field(default=0.0, ge=0.0, le=1.0, description="分片包占比")
+    avg_packet_size: int = Field(default=0, ge=0, le=65_535, description="平均包大小（字节）")
+    port_scan_score: float = Field(default=0.0, ge=0.0, le=1.0, description="边缘 IDS 端口扫描评分")
+    nping_detected: bool = Field(default=False, description="边缘是否命中 NPING/洪泛签名")
+
+
 class BehaviorSummary(BaseModel):
     """前端行为摘要：只允许统计量，不接受原始轨迹。"""
 
@@ -103,6 +136,8 @@ class RiskScoreInput(BaseModel):
     scene: Scene | None = None
     status_code: int | None = Field(default=None, ge=100, le=599)
     proxy_signals: ProxySignals = Field(default_factory=ProxySignals)
+    aggregate_signals: AggregateSignals = Field(default_factory=AggregateSignals)
+    network_signals: NetworkSignals = Field(default_factory=NetworkSignals)
 
     @field_validator("session_id")
     @classmethod
@@ -236,6 +271,15 @@ class AdminLoginInput(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     token: str = Field(min_length=1, max_length=256)
+
+
+class EmergencyInput(BaseModel):
+    """紧急关停/恢复输入。"""
+
+    model_config = ConfigDict(extra="forbid")
+
+    enabled: bool
+    message: str | None = Field(default=None, max_length=300)
 
 
 class ReviewInput(BaseModel):

@@ -26,8 +26,8 @@ def test_normal_request_allowed(client, app):
     assert data["ttl_seconds"] == 0
     assert data["appeal_url"] == f"/appeal?request_id={data['request_id']}"
     assert data["request_id"].startswith("req-")
-    assert data["rule_version"] == "2026.12.30.1"
-    assert data["policy_version"] == "2026.12.30.1"
+    assert data["rule_version"] == "2027.01.01.1"
+    assert data["policy_version"] == "2027.01.01.1"
     assert data["model_version"] == "rules-fallback"
     assert data["model_used"] is False
     assert data["allowlisted"] is False
@@ -224,7 +224,7 @@ def test_health_and_metrics(client):
     assert data["model"]["loaded"] is False
     assert data["model"]["version"] == "rules-fallback"
     assert data["database"]["status"] == "ok"
-    assert data["policy"]["version"] == "2026.12.30.1"
+    assert data["policy"]["version"] == "2027.01.01.1"
     assert data["degraded"] is False
     assert data["request_id"].startswith("req-")
 
@@ -238,4 +238,4 @@ def test_health_and_metrics(client):
     assert "risk_redis_degraded 0" in text
     assert "risk_model_loaded 0" in text
     assert "risk_service_info{" in text
-    assert 'policy_version="2026.12.30.1"' in text
+    assert 'policy_version="2027.01.01.1"' in text

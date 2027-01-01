@@ -31,9 +31,11 @@ from .constants import (
     TICKET_RE,
 )
 from .errors import AppError, get_request_id
+from .maintenance import read_state, write_state
 from .privacy import hash_ip, mask_ip, safe_origin_matches
 from .schemas import (
     AdminLoginInput,
+    EmergencyInput,
     ManualReleaseInput,
     PolicyUpdateInput,
     ReviewInput,
@@ -417,6 +419,70 @@ def admin_session(request: Request) -> JSONResponse:
             "login_required": login_required,
             "actor": ctx.settings.admin_name if authenticated else None,
             "admin_local_only": ctx.settings.admin_local_only,
+        },
+        headers={"Cache-Control": "no-store"},
+    )
+
+
+# ---------------------------------------------------------------------------
+# 紧急关停 / 维护模式
+# ---------------------------------------------------------------------------
+@router.get("/admin/api/emergency")
+def admin_emergency_get(request: Request) -> JSONResponse:
+    """查询紧急关停（维护模式）状态。"""
+    _require_admin(request)
+    ctx = _ctx(request)
+    state = read_state(ctx.settings.data_dir)
+    return JSONResponse(
+        content={
+            "request_id": get_request_id(request),
+            "ok": True,
+            **state,
+        },
+        headers={"Cache-Control": "no-store"},
+    )
+
+
+@router.post("/admin/api/emergency")
+def admin_emergency_set(payload: EmergencyInput, request: Request) -> JSONResponse:
+    """开启/关闭紧急关停（维护模式）。
+
+    开启后：/v1/* 等业务入口全部返回 503 MAINTENANCE；页面请求 302 到 /maintenance；
+    /admin*、/maintenance、/healthz、/metrics 保持可用，供管理员恢复与监控。
+    """
+    ctx, actor = _require_admin(request)
+    request_id = get_request_id(request)
+    message = payload.message
+    if message is not None:
+        message = " ".join(message.replace("\r", " ").replace("\n", " ").split())[:300]
+    state = write_state(
+        ctx.settings.data_dir,
+        enabled=payload.enabled,
+        message=message,
+        updated_by=actor,
+    )
+    try:
+        _audit(
+            ctx,
+            actor=actor,
+            action="emergency.enable" if payload.enabled else "emergency.disable",
+            target_type="service",
+            target_id="maintenance",
+            detail={"enabled": payload.enabled, "message": state.get("message", "")},
+            request_id=request_id,
+        )
+    except Exception:
+        logger.exception("emergency_audit_failed request_id=%s", request_id)
+    logger.warning(
+        "emergency_mode_changed request_id=%s actor=%s enabled=%s",
+        request_id, actor, payload.enabled,
+    )
+    return JSONResponse(
+        content={
+            "request_id": request_id,
+            "ok": True,
+            **state,
+            "notice": "已进入紧急维护模式：业务接口已停止。" if payload.enabled else "已恢复业务运行。",
         },
         headers={"Cache-Control": "no-store"},
     )

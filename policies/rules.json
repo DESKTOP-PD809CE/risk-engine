@@ -1,5 +1,5 @@
 {
-  "version": "2026.12.30.1",
+  "version": "2027.01.01.1",
   "thresholds": {
     "challenge": 0.35,
     "throttle": 0.65,
@@ -31,7 +31,10 @@
     "fingerprint_consistency": 0.1,
     "failure_rate": 0.08,
     "proxy_signals": 0.08,
-    "automation": 0.1
+    "automation": 0.1,
+    "dos_flood": 0.55,
+    "cc_attack": 0.55,
+    "nping_attack": 0.5
   },
   "rate": {
     "ip_burst_window_seconds": 10,
@@ -52,6 +55,11 @@
     "weight": 0.35,
     "candidates": [
       {
+        "name": "attention",
+        "file": "attention.onnx",
+        "version": "attention-v1"
+      },
+      {
         "name": "gru",
         "file": "gru.onnx",
         "version": "gru-v1"
@@ -68,5 +76,35 @@
     "feature_dim": 8,
     "timeout_ms": 50,
     "reason_threshold": 0.75
+  },
+  "attack": {
+    "dos_ip_burst_warn": 12,
+    "dos_ip_burst_max": 40,
+    "dos_ip_rate_warn": 45,
+    "dos_ip_rate_max": 180,
+    "dos_global_qps_warn": 40,
+    "dos_global_qps_max": 200,
+    "dos_burst_ratio_warn": 2.0,
+    "dos_burst_ratio_max": 8.0,
+    "cc_path_qps_warn": 15,
+    "cc_path_qps_max": 80,
+    "cc_distinct_ips_warn": 30,
+    "cc_distinct_ips_max": 200,
+    "cc_path_concentration_warn": 0.55,
+    "cc_path_concentration_max": 0.95,
+    "cc_ua_concentration_warn": 0.55,
+    "cc_ua_concentration_max": 0.95,
+    "cc_new_session_ratio_warn": 0.5,
+    "cc_new_session_ratio_max": 0.95,
+    "nping_icmp_pps_warn": 100,
+    "nping_icmp_pps_max": 1000,
+    "nping_udp_pps_warn": 300,
+    "nping_udp_pps_max": 3000,
+    "nping_syn_pps_warn": 200,
+    "nping_syn_pps_max": 2000,
+    "nping_distinct_ports_warn": 10,
+    "nping_distinct_ports_max": 100,
+    "nping_fragment_ratio_warn": 0.2,
+    "nping_fragment_ratio_max": 0.8
   }
 }

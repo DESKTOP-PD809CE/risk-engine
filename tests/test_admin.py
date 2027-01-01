@@ -176,7 +176,7 @@ def test_overview_decisions_pagination_and_filters(client):
     assert overview["counts"]["allow"] >= 2
     assert sum(item["count"] for item in overview["action_distribution"]) == 3
     assert len(overview["recent_decisions"]) == 3
-    assert overview["service"]["policy"]["version"] == "2026.12.30.1"
+    assert overview["service"]["policy"]["version"] == "2027.01.01.1"
 
     page1 = client.get("/admin/api/decisions?page=1&page_size=2").json()
     assert page1["total"] == 3 and page1["total_pages"] == 2 and page1["page"] == 1
@@ -332,9 +332,9 @@ def test_manual_release_endpoint(client):
 def test_policy_get_update_reload_and_audit(client, settings):
     login_admin(client)
     initial = client.get("/admin/api/policy").json()
-    assert initial["policy"]["version"] == "2026.12.30.1"
+    assert initial["policy"]["version"] == "2027.01.01.1"
     assert initial["policy"]["thresholds"] == {"challenge": 0.35, "throttle": 0.65, "block": 0.85}
-    assert initial["model_candidates"][0]["file"] == "gru.onnx"
+    assert initial["model_candidates"][0]["file"] == "attention.onnx"
     assert "path" not in initial["model_candidates"][0]
 
     # 调整阈值：把单次“零交互页面访问”（规则分 0.2）直接判为 block
@@ -350,7 +350,7 @@ def test_policy_get_update_reload_and_audit(client, settings):
     assert body["updated"] is True
     assert body["policy"]["thresholds"] == {"challenge": 0.05, "throttle": 0.1, "block": 0.15}
     new_version = body["policy"]["version"]
-    assert new_version != "2026.12.30.1"
+    assert new_version != "2027.01.01.1"
     # 不可通过该接口修改模型配置
     assert body["policy"]["model_weight"] == 0.35
 

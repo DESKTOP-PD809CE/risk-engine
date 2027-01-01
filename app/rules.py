@@ -1,6 +1,6 @@
 """规则层：把请求元数据、会话历史与滑动频率转成可解释的分项信号。
 
-9 个信号（0–1），按策略权重加权得到规则分：
+核心 9 个信号（0–1）按策略权重归一化加权，叠加 3 个攻击信号：
 1. ip_frequency           IP 突发/分钟频率
 2. ua_frequency           UA 突发/分钟频率
 3. request_interval       请求间隔过短
@@ -10,6 +10,9 @@
 7. failure_rate           失败率偏高
 8. proxy_signals          代理/VPN/机房/Tor 特征
 9. automation             UA/无头/WebDriver 自动化特征
+10. dos_flood             单 IP 突发/站点 QPS 突增/网络层 SYN·UDP·ICMP 洪泛
+11. cc_attack             多 IP 多会话集中打热点路径的 HTTP 洪泛（CC）
+12. nping_attack          NPING / ICMP·UDP·SYN 洪泛、分片与端口扫描
 
 每个信号都会输出 0–1 分值（signals）与可读原因（reasons），便于管理端解释与调参。
 """
@@ -33,7 +36,23 @@ _SIGNAL_REASON: dict[str, tuple[str, float]] = {
     "failure_rate": ("high_failure_rate", 0.5),
     "proxy_signals": ("proxy_signals", 0.45),
     "automation": ("automation_detected", 0.6),
+    "dos_flood": ("dos_flood", 0.5),
+    "cc_attack": ("cc_attack", 0.5),
+    "nping_attack": ("nping_attack", 0.5),
 }
+
+_CORE_SIGNALS: tuple[str, ...] = (
+    "ip_frequency",
+    "ua_frequency",
+    "request_interval",
+    "behavior_anomaly",
+    "path_sequence",
+    "fingerprint_consistency",
+    "failure_rate",
+    "proxy_signals",
+    "automation",
+)
+_ATTACK_SIGNALS: tuple[str, ...] = ("dos_flood", "cc_attack", "nping_attack")
 
 # 路径探测关键词（小写匹配）。命中即视为明显探测行为。
 _PROBE_KEYWORDS: tuple[str, ...] = (
@@ -277,6 +296,64 @@ class RuleEngine:
             signal = 1.0
         return _clamp(signal)
 
+    def _dos_flood(self, payload: RiskScoreInput, counts: dict[str, int]) -> float:
+        """DoS：单 IP 高速突发（已有频率计数）+ 站点 QPS 突增 + L3/L4 洪泛遥测。"""
+        cfg = self.policy_manager.current["attack"]
+        net = payload.network_signals
+        agg = payload.aggregate_signals
+        per_ip = max(
+            _norm(counts.get("ip_burst", 0), cfg["dos_ip_burst_warn"], cfg["dos_ip_burst_max"]),
+            _norm(counts.get("ip_rate", 0), cfg["dos_ip_rate_warn"], cfg["dos_ip_rate_max"]),
+        )
+        site = max(
+            _norm(agg.global_qps, cfg["dos_global_qps_warn"], cfg["dos_global_qps_max"]),
+            _norm(agg.burst_ratio, cfg["dos_burst_ratio_warn"], cfg["dos_burst_ratio_max"]),
+        )
+        network = max(
+            _norm(net.icmp_pps, cfg["nping_icmp_pps_warn"], cfg["nping_icmp_pps_max"]),
+            _norm(net.udp_pps, cfg["nping_udp_pps_warn"], cfg["nping_udp_pps_max"]),
+            _norm(net.syn_pps, cfg["nping_syn_pps_warn"], cfg["nping_syn_pps_max"]),
+        )
+        return _clamp(max(per_ip, site, network))
+
+    def _cc_attack(self, payload: RiskScoreInput) -> float:
+        """CC（Challenge Collapsar）：大量 IP/会话集中请求少数热点路径。
+
+        没有聚合遥测时返回 0，避免把单 IP 高频误判为分布式 CC；低频慢速 CC
+        由 Attention 序列模型补充识别。
+        """
+        cfg = self.policy_manager.current["attack"]
+        agg = payload.aggregate_signals
+        intensity = max(
+            _norm(agg.path_qps, cfg["cc_path_qps_warn"], cfg["cc_path_qps_max"]),
+            _norm(agg.distinct_ips_1m, cfg["cc_distinct_ips_warn"], cfg["cc_distinct_ips_max"]),
+            _norm(agg.distinct_sessions_1m, cfg["cc_distinct_ips_warn"], cfg["cc_distinct_ips_max"]),
+        )
+        shape = max(
+            _norm(agg.path_concentration, cfg["cc_path_concentration_warn"], cfg["cc_path_concentration_max"]),
+            _norm(agg.ua_concentration, cfg["cc_ua_concentration_warn"], cfg["cc_ua_concentration_max"]),
+            _norm(agg.new_session_ratio, cfg["cc_new_session_ratio_warn"], cfg["cc_new_session_ratio_max"]),
+        )
+        if intensity <= 0.0:
+            return _clamp(0.3 * shape)
+        return _clamp(0.7 * intensity + 0.3 * shape)
+
+    def _nping_attack(self, payload: RiskScoreInput) -> float:
+        """NPING / 网络层攻击：ICMP/UDP/SYN 洪泛、分片、端口扫描。"""
+        cfg = self.policy_manager.current["attack"]
+        net = payload.network_signals
+        if net.nping_detected:
+            return 1.0
+        values = [
+            _norm(net.icmp_pps, cfg["nping_icmp_pps_warn"], cfg["nping_icmp_pps_max"]),
+            _norm(net.udp_pps, cfg["nping_udp_pps_warn"], cfg["nping_udp_pps_max"]),
+            _norm(net.syn_pps, cfg["nping_syn_pps_warn"], cfg["nping_syn_pps_max"]),
+            _norm(net.distinct_ports, cfg["nping_distinct_ports_warn"], cfg["nping_distinct_ports_max"]),
+            _norm(net.fragment_ratio, cfg["nping_fragment_ratio_warn"], cfg["nping_fragment_ratio_max"]),
+            _clamp(net.port_scan_score),
+        ]
+        return _clamp(max(values))
+
     # -- 主入口 -------------------------------------------------------------
     def evaluate(
         self,
@@ -303,11 +380,19 @@ class RuleEngine:
             "failure_rate": self._failure_rate(payload, history),
             "proxy_signals": self._proxy_signals(payload),
             "automation": self._automation(payload),
+            "dos_flood": self._dos_flood(payload, counts),
+            "cc_attack": self._cc_attack(payload),
+            "nping_attack": self._nping_attack(payload),
         }
 
-        weight_sum = sum(float(weights_cfg.get(key, 0.0)) for key in signals) or 1.0
-        normalized = {key: float(weights_cfg.get(key, 0.0)) / weight_sum for key in signals}
-        contributions = {key: round(signals[key] * normalized[key], 6) for key in signals}
+        # 核心 9 信号保持原有归一化语义；攻击信号作为额外加分项叠加，避免削弱原规则。
+        core_sum = sum(float(weights_cfg.get(key, 0.0)) for key in _CORE_SIGNALS) or 1.0
+        contributions: dict[str, float] = {
+            key: round(signals[key] * float(weights_cfg.get(key, 0.0)) / core_sum, 6)
+            for key in _CORE_SIGNALS
+        }
+        for key in _ATTACK_SIGNALS:
+            contributions[key] = round(signals[key] * float(weights_cfg.get(key, 0.0)), 6)
         rule_score = _clamp(sum(contributions.values()))
 
         # 按原因聚合贡献并排序；同一原因（如多种高频信号）只出现一次。

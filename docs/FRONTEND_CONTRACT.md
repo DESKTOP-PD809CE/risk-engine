@@ -121,7 +121,7 @@
     "redis": {"enabled": true, "status": "ok", "backend": "redis", "warning": null},
     "model": {"enabled": true, "loaded": false, "name": null, "version": "rules-fallback", "mode": "rules_only", "status": "rules_only"},
     "database": {"status": "ok"},
-    "policy": {"version": "2026.12.30.1", "rule_version": "2026.12.30.1", "model_version": "rules-fallback"}
+    "policy": {"version": "2027.01.01.1", "rule_version": "2027.01.01.1", "model_version": "rules-fallback"}
   },
   "counts": {
     "total": 123, "allow": 100, "challenge": 10, "throttle": 5, "block": 8,
@@ -155,9 +155,9 @@
   "score": 0.42,
   "action": "challenge",
   "reasons": ["high_frequency", "behavior_anomaly"],
-  "rule_version": "2026.12.30.1",
+  "rule_version": "2027.01.01.1",
   "model_version": "rules-fallback",
-  "policy_version": "2026.12.30.1",
+  "policy_version": "2027.01.01.1",
   "scene": "browse",
   "degraded": false,
   "allowlisted": false,
@@ -275,7 +275,7 @@
 {
   "request_id": "req-...",
   "policy": {
-    "version": "2026.12.30.1",
+    "version": "2027.01.01.1",
     "thresholds": {"challenge": 0.35, "throttle": 0.65, "block": 0.85},
     "action_ttl_seconds": {"allow": 0, "challenge": 60, "throttle": 30, "block": 300},
     "fail_mode": {"browse": "fail_open", "login": "fail_closed", "payment": "fail_closed"},
@@ -307,8 +307,8 @@
 {
   "request_id": "req-...",
   "ok": true,
-  "policy_version": "2026.12.30.1",
-  "rule_version": "2026.12.30.1",
+  "policy_version": "2027.01.01.1",
+  "rule_version": "2027.01.01.1",
   "model_version": "rules-fallback",
   "model": {"enabled": true, "loaded": false, "name": null, "version": "rules-fallback", "mode": "rules_only", "status": "rules_only"},
   "reloaded_at": "2026-12-30T10:02:00Z",

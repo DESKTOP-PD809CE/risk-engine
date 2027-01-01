@@ -1,0 +1,143 @@
+{
+  "model": "low-frequency-attention",
+  "version": "attention-v1",
+  "created_at": "2027-01-01T12:04:44Z",
+  "data": {
+    "source": "data/low_freq_samples.jsonl",
+    "synthetic": true,
+    "n_total": 6000,
+    "n_train": 4800,
+    "n_val": 1200,
+    "attack_ratio": 0.42,
+    "seed": 42
+  },
+  "architecture": {
+    "type": "single-head self-attention + residual + mean pooling + linear head",
+    "seq_len": 10,
+    "feature_dim": 8,
+    "features": [
+      "interval_pressure",
+      "mouse_absence",
+      "speed_anomaly",
+      "interaction_missing",
+      "is_api",
+      "fp_changed",
+      "failure",
+      "automation"
+    ],
+    "d_model": 16,
+    "params": 929,
+    "objective": "weighted BCE with logits",
+    "pos_weight": 1.3529
+  },
+  "training": {
+    "epochs": 60,
+    "batch_size": 64,
+    "lr": 0.01,
+    "best_epoch": 3,
+    "history_tail": [
+      {
+        "epoch": 51,
+        "val_auc": 1.0
+      },
+      {
+        "epoch": 52,
+        "val_auc": 1.0
+      },
+      {
+        "epoch": 53,
+        "val_auc": 1.0
+      },
+      {
+        "epoch": 54,
+        "val_auc": 1.0
+      },
+      {
+        "epoch": 55,
+        "val_auc": 1.0
+      },
+      {
+        "epoch": 56,
+        "val_auc": 1.0
+      },
+      {
+        "epoch": 57,
+        "val_auc": 1.0
+      },
+      {
+        "epoch": 58,
+        "val_auc": 1.0
+      },
+      {
+        "epoch": 59,
+        "val_auc": 1.0
+      },
+      {
+        "epoch": 60,
+        "val_auc": 1.0
+      }
+    ]
+  },
+  "validation": {
+    "auc": 1.0,
+    "train_auc": 1.0,
+    "selected_threshold": 0.05,
+    "at_selected_threshold": {
+      "threshold": 0.05,
+      "accuracy": 0.9908,
+      "precision": 0.9776,
+      "recall": 1.0,
+      "fpr": 0.0153,
+      "tp": 480,
+      "fp": 11,
+      "fn": 0,
+      "tn": 709
+    },
+    "at_0_75": {
+      "threshold": 0.75,
+      "accuracy": 0.9983,
+      "precision": 1.0,
+      "recall": 0.9958,
+      "fpr": 0.0,
+      "tp": 478,
+      "fp": 0,
+      "fn": 2,
+      "tn": 720
+    },
+    "max_fpr_target": 0.02
+  },
+  "onnx": {
+    "path": "models/attention.onnx",
+    "size_bytes": 4441,
+    "input_name": "input",
+    "output_name": "score",
+    "input_shape": [
+      "batch",
+      10,
+      8
+    ],
+    "output_shape": [
+      "batch",
+      1
+    ],
+    "max_abs_diff_vs_numpy": 4e-06,
+    "verified": true
+  },
+  "integration": {
+    "policy_candidate": {
+      "name": "attention",
+      "file": "attention.onnx",
+      "version": "attention-v1"
+    },
+    "recommended_weight": 0.35,
+    "recommended_reason_threshold": 0.75,
+    "online_output": "sigmoid(logit) -> model score 0..1",
+    "fallback": "if missing/failed -> rules-only / next candidate"
+  },
+  "limitations": [
+    "Training data is synthetic; recalibrate with anonymized, reviewed real samples before production.",
+    "Labels are synthetic attack semantics; validate against real slow-bot / credential-stuffing cases.",
+    "Model is a lightweight single-head attention; use as a supplementary score, not sole blocking reason.",
+    "Model file is gitignored by default in this repo; deploy it explicitly and track its checksum."
+  ]
+}

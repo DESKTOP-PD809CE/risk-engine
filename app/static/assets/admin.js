@@ -41,6 +41,9 @@
     proxy_signals: '代理/网络环境风险',
     automation_detected: '自动化特征',
     model_anomaly: '模型异常分',
+    dos_flood: 'DoS 洪泛',
+    cc_attack: 'CC 攻击',
+    nping_attack: 'NPING/网络攻击',
     manual_allow: '人工放行',
     degraded_allow: '降级放行',
     degraded_throttle: '降级限流',
@@ -62,6 +65,8 @@
     'decision.manual_release': { label: '手动放行', tone: 'teal' },
     'policy.reload': { label: '重载策略', tone: 'amber' },
     'policy.update': { label: '调整策略', tone: 'violet' },
+    'emergency.enable': { label: '紧急关停', tone: 'rose' },
+    'emergency.disable': { label: '恢复业务', tone: 'teal' },
   };
 
   const REVIEW_ACTIONS = {
@@ -81,13 +86,16 @@
     ['failure_rate', '失败率'],
     ['proxy_signals', '代理 / 网络信号'],
     ['automation', '自动化特征'],
+    ['dos_flood', 'DoS 洪泛'],
+    ['cc_attack', 'CC 攻击'],
+    ['nping_attack', 'NPING / 网络层攻击'],
   ];
   const SIGNAL_LABELS = Object.fromEntries(SIGNAL_LIST);
 
   const SCENE_LABELS = { browse: '浏览', login: '登录', payment: '支付' };
   const FAIL_MODE_LABELS = { fail_open: '故障时放行（fail_open）', fail_closed: '故障时拒绝（fail_closed）' };
   const MODEL_MODE_LABELS = { rules_only: '仅规则引擎', hybrid: '规则 + 模型', model: '模型参与', disabled: '未启用' };
-  const TARGET_TYPE_LABELS = { policy: '策略', appeal: '申诉工单', decision: '判定记录', admin: '管理端', session: '会话', system: '系统' };
+  const TARGET_TYPE_LABELS = { policy: '策略', appeal: '申诉工单', decision: '判定记录', admin: '管理端', session: '会话', system: '系统', service: '服务' };
   const THRESHOLD_LABELS = { challenge: '挑战', throttle: '限流', block: '拦截' };
   const THRESHOLD_BOUNDS = { challenge: [0.01, 0.98], throttle: [0.02, 0.99], block: [0.03, 0.99] };
   const TTL_LABELS = { allow: '放行', challenge: '挑战', throttle: '限流', block: '拦截' };
@@ -360,6 +368,7 @@
     auditSeq: 0,
 
     release: null,
+    emergency: { enabled: false, message: '', loaded: false, busy: false },
   };
 
   /* ======================================================================
@@ -388,6 +397,10 @@
     svcText: document.getElementById('svc-text'),
     policyPill: document.getElementById('policy-pill'),
     policyVersion: document.getElementById('policy-version'),
+    emergencyBtn: document.getElementById('emergency-btn'),
+    emergencyBtnLabel: document.getElementById('emergency-btn-label'),
+    emergencyBanner: document.getElementById('emergency-banner'),
+    emergencyBannerText: document.getElementById('emergency-banner-text'),
     refreshBtn: document.getElementById('refresh-btn'),
     logoutBtn: document.getElementById('logout-btn'),
     viewRoot: document.getElementById('view-root'),
@@ -1165,9 +1178,84 @@
     els.app.hidden = false;
     updateIdentityUI();
     updateTopbarMeta();
+    await loadEmergency();
     const view = viewFromHash();
     await activateView(view, { initial: true, guard: false });
     if (view !== 'overview') void ensureTopbarMeta();
+  }
+
+  /* ---- 紧急关停 / 维护模式 ------------------------------------------------ */
+  function updateEmergencyUI() {
+    const e = state.emergency;
+    if (!els.emergencyBtn || !els.emergencyBanner) return;
+    els.emergencyBtn.hidden = false;
+    els.emergencyBtn.disabled = Boolean(e.busy);
+    els.emergencyBtn.classList.toggle('is-active', Boolean(e.enabled));
+    if (els.emergencyBtnLabel) {
+      els.emergencyBtnLabel.textContent = e.busy ? '处理中…' : e.enabled ? '恢复业务' : '紧急关停';
+    }
+    els.emergencyBtn.title = e.enabled
+      ? '当前处于紧急维护模式，点击恢复业务'
+      : '紧急关停：停止全部业务入口，仅保留维护页与管理窗口';
+    els.emergencyBanner.hidden = !e.enabled;
+    if (els.emergencyBannerText) {
+      els.emergencyBannerText.textContent = e.enabled
+        ? `${e.message || '业务接口已停止，页面请求正在跳转维护页'}（管理控制台保持可用，可随时恢复）`
+        : '';
+    }
+  }
+
+  async function loadEmergency() {
+    try {
+      const data = await api('/admin/api/emergency', { auth: false });
+      state.emergency.enabled = Boolean(data.enabled);
+      state.emergency.message = typeof data.message === 'string' ? data.message : '';
+      state.emergency.loaded = true;
+    } catch (err) {
+      state.emergency.loaded = false;
+      if (err && err.status === 401) return;
+      /* 紧急状态加载失败不阻塞控制台；按钮仍可使用并在点击时重试 */
+    }
+    updateEmergencyUI();
+  }
+
+  async function toggleEmergency() {
+    const e = state.emergency;
+    if (e.busy) return;
+    const enabling = !e.enabled;
+    const ok = await confirmDialog({
+      title: enabling ? '进入紧急关停？' : '恢复业务运行？',
+      message: enabling
+        ? '所有业务接口将立即停止并返回维护信息，浏览器访问业务页面会跳转到维护页；管理控制台保持可用，可随时恢复。确认继续？'
+        : '将立即恢复全部业务接口与页面访问，并退出紧急维护模式。确认继续？',
+      confirmText: enabling ? '确认紧急关停' : '确认恢复业务',
+      cancelText: '取消',
+      tone: enabling ? 'danger' : 'primary',
+      icon: enabling ? 'alert' : 'check',
+    });
+    if (!ok) return;
+    e.busy = true;
+    updateEmergencyUI();
+    try {
+      const data = await api('/admin/api/emergency', {
+        method: 'POST',
+        body: {
+          enabled: enabling,
+          message: enabling ? '系统正在维护升级，业务暂时不可用，请稍后重试。' : e.message || '',
+        },
+      });
+      e.enabled = Boolean(data.enabled);
+      e.message = typeof data.message === 'string' ? data.message : '';
+      toast(data.notice || (enabling ? '已进入紧急维护模式。' : '已恢复业务运行。'), enabling ? 'info' : 'success', { duration: 4200 });
+      if (enabling) {
+        await loadEmergency();
+      }
+    } catch (err) {
+      toast((err && err.message) || '操作失败，请稍后重试。', 'error');
+    } finally {
+      e.busy = false;
+      updateEmergencyUI();
+    }
   }
 
   /* ======================================================================
@@ -4824,6 +4912,7 @@
     }
 
     /* 顶部操作 */
+    if (els.emergencyBtn) els.emergencyBtn.addEventListener('click', () => void toggleEmergency());
     els.refreshBtn.addEventListener('click', () => void refreshCurrentView());
     els.logoutBtn.addEventListener('click', () => void logout());
 

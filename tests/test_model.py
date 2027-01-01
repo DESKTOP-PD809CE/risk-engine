@@ -125,6 +125,40 @@ def test_invalid_model_falls_back_to_rules(settings_factory, make_app, caplog):
         assert str(model_dir) not in response.text
 
 
+def test_attention_model_loaded_and_ranks_low_freq_above_normal(settings_factory, make_app):
+    """随仓库提供的 attention.onnx 应自动加载，并给低慢攻击序列更高分。"""
+    pytest.importorskip("onnxruntime")
+    from scripts.generate_low_freq_data import generate_dataset
+
+    base_settings = settings_factory()
+    model_dir = base_settings.model_dir
+    src = ROOT / "models" / "attention.onnx"
+    assert src.is_file(), "attention.onnx 缺失；请运行 scripts/train_attention.py"
+    (model_dir / "attention.onnx").write_bytes(src.read_bytes())
+    app, _settings = make_app(model_dir=model_dir)
+    with TestClient(app) as client:
+        health = client.get("/healthz").json()
+        assert health["model"]["status"] == "loaded", health["model"]
+        assert health["model"]["name"] == "attention"
+        assert health["model"]["version"] == "attention-v1"
+
+        normal = client.post("/v1/risk/score", json=make_payload())
+        assert normal.status_code == 200
+        body = normal.json()
+        assert body["model_used"] is True
+        assert body["model_version"] == "attention-v1"
+        assert body["degraded"] is False
+
+        rows = generate_dataset(120, seed=7)
+        attacks = [r["seq"] for r in rows if r["label"] == 1][:12]
+        normals = [r["seq"] for r in rows if r["label"] == 0][:12]
+        manager = app.state.ctx.model_manager
+        attack_scores = [manager.predict(seq) for seq in attacks]
+        normal_scores = [manager.predict(seq) for seq in normals]
+        assert all(s is not None for s in attack_scores + normal_scores)
+        assert sum(attack_scores) / len(attack_scores) > sum(normal_scores) / len(normal_scores) + 0.3
+
+
 def test_inference_error_falls_back_without_failing_request(settings_factory, make_app):
     base_settings = settings_factory()
     model_dir = base_settings.model_dir

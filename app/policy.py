@@ -21,7 +21,7 @@ from .constants import ACTIONS
 
 logger = logging.getLogger("risk.policy")
 
-WEIGHT_KEYS: tuple[str, ...] = (
+CORE_WEIGHT_KEYS: tuple[str, ...] = (
     "ip_frequency",
     "ua_frequency",
     "request_interval",
@@ -32,14 +32,48 @@ WEIGHT_KEYS: tuple[str, ...] = (
     "proxy_signals",
     "automation",
 )
+ATTACK_WEIGHT_KEYS: tuple[str, ...] = ("dos_flood", "cc_attack", "nping_attack")
+WEIGHT_KEYS: tuple[str, ...] = CORE_WEIGHT_KEYS + ATTACK_WEIGHT_KEYS
 RATE_KEYS: tuple[str, ...] = (
     "ip_burst_window_seconds", "ip_burst_warn", "ip_burst_max",
     "ip_rate_window_seconds", "ip_rate_warn", "ip_rate_max",
     "ua_burst_window_seconds", "ua_burst_warn", "ua_burst_max",
     "ua_rate_window_seconds", "ua_rate_warn", "ua_rate_max",
 )
+ATTACK_KEYS: tuple[str, ...] = (
+    "dos_ip_burst_warn", "dos_ip_burst_max",
+    "dos_ip_rate_warn", "dos_ip_rate_max",
+    "dos_global_qps_warn", "dos_global_qps_max",
+    "dos_burst_ratio_warn", "dos_burst_ratio_max",
+    "cc_path_qps_warn", "cc_path_qps_max",
+    "cc_distinct_ips_warn", "cc_distinct_ips_max",
+    "cc_path_concentration_warn", "cc_path_concentration_max",
+    "cc_ua_concentration_warn", "cc_ua_concentration_max",
+    "cc_new_session_ratio_warn", "cc_new_session_ratio_max",
+    "nping_icmp_pps_warn", "nping_icmp_pps_max",
+    "nping_udp_pps_warn", "nping_udp_pps_max",
+    "nping_syn_pps_warn", "nping_syn_pps_max",
+    "nping_distinct_ports_warn", "nping_distinct_ports_max",
+    "nping_fragment_ratio_warn", "nping_fragment_ratio_max",
+)
+ATTACK_PAIRS: tuple[tuple[str, str], ...] = (
+    ("dos_ip_burst_warn", "dos_ip_burst_max"),
+    ("dos_ip_rate_warn", "dos_ip_rate_max"),
+    ("dos_global_qps_warn", "dos_global_qps_max"),
+    ("dos_burst_ratio_warn", "dos_burst_ratio_max"),
+    ("cc_path_qps_warn", "cc_path_qps_max"),
+    ("cc_distinct_ips_warn", "cc_distinct_ips_max"),
+    ("cc_path_concentration_warn", "cc_path_concentration_max"),
+    ("cc_ua_concentration_warn", "cc_ua_concentration_max"),
+    ("cc_new_session_ratio_warn", "cc_new_session_ratio_max"),
+    ("nping_icmp_pps_warn", "nping_icmp_pps_max"),
+    ("nping_udp_pps_warn", "nping_udp_pps_max"),
+    ("nping_syn_pps_warn", "nping_syn_pps_max"),
+    ("nping_distinct_ports_warn", "nping_distinct_ports_max"),
+    ("nping_fragment_ratio_warn", "nping_fragment_ratio_max"),
+)
 FAIL_MODES: tuple[str, ...] = ("fail_open", "fail_closed")
-_BASE_VERSION = "2026.12.30.1"
+_BASE_VERSION = "2027.01.01.1"
 
 DEFAULT_POLICY: dict[str, Any] = {
     "version": _BASE_VERSION,
@@ -57,6 +91,9 @@ DEFAULT_POLICY: dict[str, Any] = {
         "failure_rate": 0.08,
         "proxy_signals": 0.08,
         "automation": 0.10,
+        "dos_flood": 0.55,
+        "cc_attack": 0.55,
+        "nping_attack": 0.50,
     },
     "rate": {
         "ip_burst_window_seconds": 10,
@@ -71,6 +108,36 @@ DEFAULT_POLICY: dict[str, Any] = {
         "ua_rate_window_seconds": 60,
         "ua_rate_warn": 15,
         "ua_rate_max": 50,
+    },
+    "attack": {
+        "dos_ip_burst_warn": 12,
+        "dos_ip_burst_max": 40,
+        "dos_ip_rate_warn": 45,
+        "dos_ip_rate_max": 180,
+        "dos_global_qps_warn": 40,
+        "dos_global_qps_max": 200,
+        "dos_burst_ratio_warn": 2.0,
+        "dos_burst_ratio_max": 8.0,
+        "cc_path_qps_warn": 15,
+        "cc_path_qps_max": 80,
+        "cc_distinct_ips_warn": 30,
+        "cc_distinct_ips_max": 200,
+        "cc_path_concentration_warn": 0.55,
+        "cc_path_concentration_max": 0.95,
+        "cc_ua_concentration_warn": 0.55,
+        "cc_ua_concentration_max": 0.95,
+        "cc_new_session_ratio_warn": 0.5,
+        "cc_new_session_ratio_max": 0.95,
+        "nping_icmp_pps_warn": 100,
+        "nping_icmp_pps_max": 1000,
+        "nping_udp_pps_warn": 300,
+        "nping_udp_pps_max": 3000,
+        "nping_syn_pps_warn": 200,
+        "nping_syn_pps_max": 2000,
+        "nping_distinct_ports_warn": 10,
+        "nping_distinct_ports_max": 100,
+        "nping_fragment_ratio_warn": 0.2,
+        "nping_fragment_ratio_max": 0.8,
     },
     "model": {
         "enabled": True,
@@ -88,7 +155,7 @@ DEFAULT_POLICY: dict[str, Any] = {
     },
 }
 
-_TOP_KEYS = {"version", "thresholds", "action_ttl_seconds", "fail_mode", "degraded_fallback", "weights", "rate", "model"}
+_TOP_KEYS = {"version", "thresholds", "action_ttl_seconds", "fail_mode", "degraded_fallback", "weights", "rate", "attack", "model"}
 _MODEL_KEYS = {
     "enabled", "weight", "candidates", "input_name", "output_name", "seq_len",
     "feature_dim", "timeout_ms", "reason_threshold",
@@ -212,11 +279,11 @@ def validate_policy(data: Any) -> dict[str, Any]:
     cleaned_weights: dict[str, float] = {}
     for key in WEIGHT_KEYS:
         cleaned_weights[key] = _require_number(weights.get(key), f"weights.{key}", low=0.0, high=1.0)
-    total = sum(cleaned_weights.values())
-    if total <= 0:
-        raise PolicyError("weights 之和必须大于 0。")
-    if total < 0.9 or total > 1.1:
-        raise PolicyError("weights 之和需在 0.9–1.1 之间（建议为 1.0）。")
+    core_total = sum(cleaned_weights[key] for key in CORE_WEIGHT_KEYS)
+    if core_total <= 0:
+        raise PolicyError("核心规则权重之和必须大于 0。")
+    if core_total < 0.9 or core_total > 1.1:
+        raise PolicyError("核心规则权重之和需在 0.9–1.1 之间（建议为 1.0）；dos_flood/cc_attack/nping_attack 为额外攻击信号权重。")
     merged["weights"] = {k: round(v, 4) for k, v in cleaned_weights.items()}
 
     # 频率规则参数
@@ -233,6 +300,32 @@ def validate_policy(data: Any) -> dict[str, Any]:
         if cleaned_rate[f"{prefix}_warn"] >= cleaned_rate[f"{prefix}_max"]:
             raise PolicyError(f"rate.{prefix}_warn 必须小于 rate.{prefix}_max。")
     merged["rate"] = cleaned_rate
+
+    # 攻击检测参数（DoS / CC / NPING）
+    attack = merged.get("attack")
+    if not isinstance(attack, dict):
+        raise PolicyError("attack 必须是对象。")
+    unknown_attack = set(attack) - set(ATTACK_KEYS)
+    if unknown_attack:
+        raise PolicyError(f"attack 包含未知字段：{', '.join(sorted(unknown_attack))}。")
+    unit_keys = {
+        "cc_path_concentration_warn", "cc_path_concentration_max",
+        "cc_ua_concentration_warn", "cc_ua_concentration_max",
+        "cc_new_session_ratio_warn", "cc_new_session_ratio_max",
+        "nping_fragment_ratio_warn", "nping_fragment_ratio_max",
+    }
+    cleaned_attack: dict[str, float] = {}
+    for key in ATTACK_KEYS:
+        cleaned_attack[key] = _require_number(
+            attack.get(key),
+            f"attack.{key}",
+            low=0.0,
+            high=1.0 if key in unit_keys else 1_000_000.0,
+        )
+    for warn_key, max_key in ATTACK_PAIRS:
+        if cleaned_attack[warn_key] >= cleaned_attack[max_key]:
+            raise PolicyError(f"attack.{warn_key} 必须小于 attack.{max_key}。")
+    merged["attack"] = {k: round(v, 4) for k, v in cleaned_attack.items()}
 
     # 模型配置：文件只能是模型目录下的 .onnx 文件名，禁止路径穿越。
     model = merged.get("model")

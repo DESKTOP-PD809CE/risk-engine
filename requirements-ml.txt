@@ -1,0 +1,5 @@
+# 仅训练/导出 Attention 模型时使用；运行环境不需要 PyTorch。
+# 训练脚本为纯 NumPy 实现；导出/校验需要 onnx 与 onnxruntime。
+onnx==1.17.0
+onnxruntime==1.20.1
+numpy==2.2.1

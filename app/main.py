@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Any, AsyncIterator
 
 from fastapi import FastAPI, Request
-from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, Response
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 
 from . import __version__
@@ -18,6 +18,7 @@ from .config import ConfigError, Settings
 from .context import AppContext
 from .errors import AppError, get_request_id, register_exception_handlers
 from .metrics import RequestMetricsMiddleware
+from .maintenance import MaintenanceMiddleware, maintenance_page_html, read_state
 from .middleware import BodyLimitMiddleware, RequestContextMiddleware
 from .risk import router as risk_router
 
@@ -108,6 +109,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     # 中间件顺序（后添加的在外层）：RequestContext → Metrics → BodyLimit → 路由/异常处理
     app.add_middleware(BodyLimitMiddleware, settings=settings)
     app.add_middleware(RequestMetricsMiddleware, metrics=ctx.metrics)
+    app.add_middleware(MaintenanceMiddleware, settings=settings)
     app.add_middleware(RequestContextMiddleware)
 
     # ---- 基础页面 ----
@@ -123,11 +125,21 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             raise AppError("NOT_FOUND")
         return FileResponse(page, media_type="text/html; charset=utf-8", headers={"Cache-Control": "no-store"})
 
+    @app.get("/maintenance", include_in_schema=False)
+    def maintenance_page() -> HTMLResponse:
+        """维护窗口页面：紧急关停期间业务请求会跳转到这里；始终可访问。"""
+        state = read_state(settings.data_dir)
+        return HTMLResponse(
+            maintenance_page_html(state),
+            headers={"Cache-Control": "no-store", "X-Robots-Tag": "noindex, nofollow"},
+        )
+
     # ---- 健康检查 ----
     @app.get("/healthz")
     def healthz(request: Request) -> JSONResponse:
         """健康检查：服务、Redis、模型、数据库与策略状态；Redis/模型降级时 HTTP 仍为 200。"""
         snapshot = ctx.health_snapshot()
+        snapshot["maintenance"] = read_state(settings.data_dir)
         snapshot["request_id"] = get_request_id(request)
         return JSONResponse(content=snapshot, headers={"Cache-Control": "no-store"})
 

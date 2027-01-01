@@ -4593,3 +4593,35 @@ body.admin-body {
     padding: 0 6px;
   }
 }
+.btn-emergency {
+  color: #fca5a5;
+  border-color: rgba(248, 113, 113, 0.35);
+}
+.btn-emergency:hover:not(:disabled) {
+  color: #fecaca;
+  border-color: rgba(248, 113, 113, 0.65);
+  background: rgba(127, 29, 29, 0.28);
+}
+.btn-emergency.is-active {
+  color: #fecaca;
+  border-color: rgba(248, 113, 113, 0.75);
+  background: rgba(127, 29, 29, 0.45);
+}
+.emergency-banner {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  margin: 18px 28px 0;
+  padding: 13px 16px;
+  border: 1px solid rgba(248, 113, 113, 0.45);
+  border-radius: 12px;
+  background: rgba(127, 29, 29, 0.24);
+  color: #fecaca;
+  font-size: 13px;
+  line-height: 1.6;
+}
+.emergency-banner[hidden] { display: none; }
+.emergency-banner-icon { flex: 0 0 auto; margin-top: 1px; color: #f87171; }
+.emergency-banner-copy { display: flex; flex-direction: column; gap: 2px; }
+.emergency-banner-copy strong { font-size: 13px; color: #fee2e2; }
+.emergency-banner-copy span { color: #fca5a5; }
