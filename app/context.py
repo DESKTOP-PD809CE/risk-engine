@@ -11,6 +11,7 @@ from typing import Any
 
 from .config import Settings, _is_loopback_bind
 from .errors import AppError
+from .edr import EdrService
 from .metrics import Metrics
 from .policy import PolicyManager
 from .redis_store import RedisSessionStore
@@ -18,6 +19,7 @@ from .risk import RiskService
 from .rules import RuleEngine
 from .scorer import ModelManager, RiskScorer
 from .shield import ShieldManager
+from .signatures import SignatureScanner
 from .storage import SQLiteStore, iso_now
 
 logger = logging.getLogger("risk.context")
@@ -95,6 +97,8 @@ class AppContext:
         self.rule_engine = RuleEngine(self.policy_manager)
         self.model_manager = ModelManager(settings.model_dir, self.metrics)
         self.shield_manager = ShieldManager(settings.data_dir, self.metrics)
+        self.signature_scanner = SignatureScanner(settings.base_dir)
+        self.edr = EdrService(settings, self.signature_scanner)
         self.scorer = RiskScorer(self.policy_manager, self.rule_engine, self.model_manager, self.metrics)
         self.scorer.reload_model()
         self.risk_service = RiskService(self)

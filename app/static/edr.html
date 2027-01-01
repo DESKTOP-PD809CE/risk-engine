@@ -1,0 +1,117 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex,nofollow">
+  <title>EDR 视图 · 观澜</title>
+  <link rel="icon" href="/static/assets/logo.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/static/assets/edr.css">
+</head>
+<body>
+<header class="edr-top">
+  <div class="edr-brand">
+    <img src="/static/assets/logo.svg" alt="" width="34" height="34">
+    <div>
+      <h1>EDR 主机安全视图</h1>
+      <p>只读 · 防火墙 / 端口 / 内存与行为 / 薄弱设置 / AC 特征码</p>
+    </div>
+  </div>
+  <div class="edr-top-actions">
+    <span class="edr-pill" id="edr-readonly-pill">只读模式</span>
+    <button class="edr-btn" id="edr-refresh" type="button">刷新</button>
+    <a class="edr-btn ghost" href="/admin">返回控制台</a>
+  </div>
+</header>
+
+<div class="edr-banner" id="edr-banner" hidden></div>
+<noscript><div class="edr-banner">需要启用 JavaScript 才能查看 EDR 视图。</div></noscript>
+
+<main class="edr-main" id="edr-main">
+  <section class="edr-cards" aria-label="主机摘要">
+    <div class="edr-card"><span class="edr-card-label">主机</span><strong id="card-host">—</strong><small id="card-host-sub">—</small></div>
+    <div class="edr-card"><span class="edr-card-label">内存使用</span><strong id="card-mem">—</strong><small id="card-mem-sub">—</small></div>
+    <div class="edr-card"><span class="edr-card-label">负载 / CPU</span><strong id="card-load">—</strong><small id="card-load-sub">—</small></div>
+    <div class="edr-card"><span class="edr-card-label">磁盘</span><strong id="card-disk">—</strong><small id="card-disk-sub">—</small></div>
+    <div class="edr-card"><span class="edr-card-label">公网监听端口</span><strong id="card-ports">—</strong><small id="card-ports-sub">—</small></div>
+    <div class="edr-card"><span class="edr-card-label">SSH 登录失败 24h</span><strong id="card-failed">—</strong><small id="card-failed-sub">—</small></div>
+  </section>
+
+  <section class="edr-panel">
+    <div class="edr-panel-head"><h2>防火墙与端口 <small>只读管理</small></h2><span class="edr-muted" id="edr-generated">—</span></div>
+    <div class="edr-grid2">
+      <div>
+        <h3>主机防火墙（UFW）</h3>
+        <div id="firewall-box" class="edr-kv">加载中…</div>
+        <ul id="firewall-rules" class="edr-list"></ul>
+        <p class="edr-hint">端口只读展示；启停/修改防火墙规则需公网安全组或 root 侧操作，EDR 当前不直接改规则。</p>
+      </div>
+      <div>
+        <h3>监听端口</h3>
+        <div class="edr-table-wrap">
+          <table class="edr-table">
+            <thead><tr><th>端口</th><th>地址</th><th>进程 / PID</th><th>暴露</th></tr></thead>
+            <tbody id="ports-body"><tr><td colspan="4">加载中…</td></tr></tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section class="edr-panel">
+    <div class="edr-panel-head"><h2>内存与行为监控 <small>基础采样</small></h2></div>
+    <div class="edr-grid2">
+      <div>
+        <h3>内存</h3>
+        <div class="edr-meter"><div id="mem-bar" class="edr-meter-fill"></div></div>
+        <div id="mem-detail" class="edr-kv">—</div>
+        <h3 style="margin-top:18px">SSH 登录失败（近 24h）</h3>
+        <div id="failed-detail" class="edr-kv">—</div>
+        <h3 style="margin-top:18px">Top 进程</h3>
+        <div class="edr-table-wrap">
+          <table class="edr-table"><thead><tr><th>PID</th><th>用户</th><th>CPU%</th><th>MEM%</th><th>命令</th></tr></thead>
+          <tbody id="processes-body"><tr><td colspan="5">加载中…</td></tr></tbody></table>
+        </div>
+      </div>
+      <div>
+        <h3>行为趋势（最近采样）</h3>
+        <div id="behavior-chart" class="edr-chart"></div>
+        <div id="behavior-summary" class="edr-kv">—</div>
+        <p class="edr-hint">每 15 秒采集负载/内存/磁盘/进程数；无内核 eBPF/ptrace/进程内存读取能力（需 root agent）。</p>
+      </div>
+    </div>
+  </section>
+
+  <section class="edr-panel">
+    <div class="edr-panel-head"><h2>薄弱设置扫描 <small>只读基线</small></h2><span id="weak-summary" class="edr-pill">—</span></div>
+    <div class="edr-table-wrap">
+      <table class="edr-table">
+        <thead><tr><th>检查项</th><th>结果</th><th>级别</th><th>详情</th><th>建议</th></tr></thead>
+        <tbody id="weak-body"><tr><td colspan="5">加载中…</td></tr></tbody>
+      </table>
+    </div>
+    <p class="edr-hint">只读扫描，不会自动改配置；修复请管理员审批后手工执行/由 root agent 执行。</p>
+  </section>
+
+  <section class="edr-panel">
+    <div class="edr-panel-head"><h2>特征码与主防 <small>Aho-Corasick · Attention · 模型状态</small></h2>
+      <button class="edr-btn" id="scan-btn" type="button">运行 AC 特征扫描</button>
+    </div>
+    <div class="edr-grid2">
+      <div>
+        <h3>特征码库</h3>
+        <div id="sig-status" class="edr-kv">—</div>
+        <p class="edr-hint">签名来源：本地 Web/EDR 特征 + Neo23x0/signature-base（DRL 1.1，已附 LICENSE）。AC 仅加载 c2-iocs 与 keywords；filename/hash IOC 文件随仓库保留，哈希扫描待后续。</p>
+      </div>
+      <div>
+        <h3>特征扫描结果</h3>
+        <div id="sig-results" class="edr-kv">尚未运行扫描。点击右上角“运行 AC 特征扫描”。</div>
+      </div>
+    </div>
+    <p class="edr-hint">主防评分：Attention 低慢攻击 ONNX（attention-v1）已启用；AC 命中会追加 <code>signature_match</code> 并 block。SVM 尚未接入在线评分（后续按旧模型契约补充）；本视图当前不读取进程内存或全盘文件内容。</p>
+  </section>
+</main>
+
+<script src="/static/assets/edr.js" defer></script>
+</body>
+</html>

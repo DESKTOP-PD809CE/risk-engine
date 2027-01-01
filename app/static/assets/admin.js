@@ -45,6 +45,7 @@
     cc_attack: 'CC 攻击',
     nping_attack: 'NPING/网络攻击',
     shield_mode: '坚盾守护：可疑流量拒绝',
+    signature_match: 'AC 特征码命中',
     manual_allow: '人工放行',
     degraded_allow: '降级放行',
     degraded_throttle: '降级限流',

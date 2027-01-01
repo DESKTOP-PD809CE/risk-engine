@@ -319,6 +319,20 @@ def admin_page(request: Request) -> FileResponse:
     )
 
 
+@router.get("/admin/edr", include_in_schema=False)
+def admin_edr_page(request: Request) -> FileResponse:
+    """EDR 主机安全视图（只读）。入口在控制台顶部「转到 EDR 视图」。"""
+    _guard_admin_ip(request)
+    page = STATIC_DIR / "edr.html"
+    if not page.is_file():
+        raise AppError("NOT_FOUND")
+    return FileResponse(
+        page,
+        media_type="text/html; charset=utf-8",
+        headers={"Cache-Control": "no-store"},
+    )
+
+
 @router.post("/admin/login")
 def admin_login(payload: AdminLoginInput, request: Request) -> JSONResponse:
     """管理员 Token 登录；成功后写入 HttpOnly 签名 Cookie。"""
@@ -624,6 +638,41 @@ def admin_shield_set(payload: ShieldInput, request: Request) -> JSONResponse:
 # ---------------------------------------------------------------------------
 # 概览与列表
 # ---------------------------------------------------------------------------
+@router.get("/admin/api/edr/overview")
+def admin_edr_overview(request: Request) -> JSONResponse:
+    """只读 EDR 总览：内存/负载、端口、防火墙、Top 进程、登录失败、行为采样、特征码状态。"""
+    ctx, _actor = _require_admin(request)
+    data = ctx.edr.snapshot()
+    data["weak"] = ctx.edr.scan_weak_settings()
+    return JSONResponse(
+        content={
+            "request_id": get_request_id(request),
+            "ok": True,
+            **data,
+        },
+        headers={"Cache-Control": "no-store"},
+    )
+
+
+@router.get("/admin/api/edr/weak-settings")
+def admin_edr_weak_settings(request: Request) -> JSONResponse:
+    ctx, _actor = _require_admin(request)
+    return JSONResponse(
+        content={"request_id": get_request_id(request), "ok": True, **ctx.edr.scan_weak_settings()},
+        headers={"Cache-Control": "no-store"},
+    )
+
+
+@router.post("/admin/api/edr/scan-signatures")
+def admin_edr_scan_signatures(request: Request) -> JSONResponse:
+    """AC 特征码扫描：进程命令行 + 近 24h SSH 日志（命中需人工复核）。"""
+    ctx, _actor = _require_admin(request)
+    return JSONResponse(
+        content={"request_id": get_request_id(request), "ok": True, **ctx.edr.scan_signatures()},
+        headers={"Cache-Control": "no-store"},
+    )
+
+
 @router.get("/admin/api/overview")
 def admin_overview(request: Request) -> JSONResponse:
     ctx, _actor = _require_admin(request)

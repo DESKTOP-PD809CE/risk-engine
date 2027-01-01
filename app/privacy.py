@@ -203,7 +203,8 @@ def mask_ua_family(ua: str) -> str:
         return "Python"
     if "okhttp" in low:
         return "OkHttp"
-    if automation_ua_score(ua) >= 0.7:
+    automation_score, _automation_flag = automation_ua_score(ua)
+    if automation_score >= 0.7:
         return "Automation"
     return "Other"
 

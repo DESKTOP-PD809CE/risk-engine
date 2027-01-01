@@ -60,6 +60,7 @@ class RiskService:
         self.metrics: Metrics = ctx.metrics
         self.policy_manager = ctx.policy_manager
         self.shield_manager = ctx.shield_manager
+        self.signature_scanner = ctx.signature_scanner
 
     # -- 辅助 ---------------------------------------------------------------
     def _effective_interval(self, payload: RiskScoreInput, history: list[dict[str, Any]]) -> int | None:
@@ -236,6 +237,26 @@ class RiskService:
             self.metrics.inc("decisions_total", action="allow")
         else:
             self.metrics.inc("decisions_total", action=action)
+
+        if not allowlisted:
+            # AC 多模式特征码主防：路径/UA/路径序列命中高置信签名时直接 block。
+            try:
+                sig_hits = self.signature_scanner.scan_risk_request(
+                    path=payload.path, ua=payload.ua, method=payload.method,
+                    path_sequence=payload.behavior_summary.path_sequence,
+                )
+            except Exception:
+                logger.exception("signature_scan_failed request_id=%s", request_id)
+                sig_hits = []
+            if sig_hits:
+                action = "block"
+                ttl_seconds = int(policy.get("action_ttl_seconds", {}).get("block", 300))
+                if "signature_match" not in reasons:
+                    reasons.append("signature_match")
+                try:
+                    self.metrics.inc("signature_matches_total")
+                except Exception:
+                    pass
 
         degraded = self._degraded_flag()
         latency_ms = round((time.perf_counter() - started) * 1000.0, 3)

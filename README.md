@@ -646,6 +646,17 @@ curl -sS "$BASE/admin/api/audit?page=1&page_size=20" -H "$AUTH"
 - **更多措施、调研与实测记录**：见 [docs/SHIELD_MODE.md](docs/SHIELD_MODE.md)（含手动开启→只读/强制 HTTPS/拒绝/恢复的模拟攻防；并列出 WAF/CC 清洗、账号锁定退避、会话撤销/凭证轮换、CI/CD签发冻结、管理面 IP 白名单等后续措施）。
 - **限制**：边缘只读覆盖所有 HTTP 签发接口，但服务器本机 CLI/管理员后台签发仍需人工暂停；Caddy 运行时规则在 Caddy 重启后会丢失，需要重新开启/应用；坚盾不会自动触发，若需攻击时快速启用，请结合告警/值班流程由管理员手动操作。`HOST_SHIELD_ENABLED=false` 时仅 Risk Engine 评分收紧，不改 Caddy。
 
+### 4.10 EDR 主机安全视图（只读 EDR-lite）
+
+- 入口：控制台顶部 **「转到 EDR 视图」** → `/admin/edr`（同一管理会话/网关鉴权）。
+- **防火墙**：只读展示 UFW 状态与规则；**端口只读管理**：`ss -ltnp` 端口/地址/进程/PID/公网暴露清单（不直接修改端口）。
+- **基本内存/行为监控**：`/proc` 内存/负载/磁盘、Top 进程、运行服务、SSH 24h 登录失败统计；每 15s 采样内存/负载/进程数，保留最多 120 点。无内核 eBPF/ptrace/进程内存读取（需 root agent）。
+- **薄弱设置扫描**（只读）：SSH PermitRootLogin/密码/X11、UFW、公网 22/3389/8444/42719/25、xiaoxiao sudo 宽权限、systemd 沙箱、sysctl、家目录权限、fail2ban、SSH 登录失败、ADMIN_TOKEN 长度、内存/磁盘等；返回 pass/warn/fail/unknown + 建议。
+- **AC 特征码主防**：`app/signatures.py`（纯 Python Aho-Corasick）加载 `signatures/local-signatures.json`（42 条 Web/EDR 特征）和 **Neo23x0/signature-base**（DRL 1.1 许可，`iocs/c2-iocs.txt` + `keywords.txt`；附 LICENSE 与全部 IOC 文件）共 1847 条。评分中 `method/path/UA/path_sequence` 命中高/中危特征 → 追加 `signature_match` 并 block；EDR 可扫描进程命令行与近 24h SSH 日志。
+- **API**：`GET /admin/api/edr/overview`、`GET /admin/api/edr/weak-settings`、`POST /admin/api/edr/scan-signatures`（均需管理员）。
+- **主防现状**：规则 + Attention（attention-v1）+ AC 已上线；**SVM 尚未接入在线评分**（旧契约保留，下一轮按旧模型契约补）。
+- **边界**：EDR 当前为只读（无 root 改防火墙/端口/读他人内存）；深度主机能力需 root 侧最小 `lamio-shield-agent`，并需收窄 xiaoxiao 的宽 sudo / 移出服务账号可读的密钥。详见 [docs/EDR.md](docs/EDR.md)。
+
 ---
 
 ## 5. 规则、评分与策略
@@ -808,7 +819,7 @@ pip install -r requirements-dev.txt
 pytest -q
 ```
 
-当前结果：**60 passed**（Python 3.12；Redis 协议路径/降级/恢复、ONNX 导出/Attention 加载与排序、DoS/CC/NPING 规则、紧急关停/维护模式、Caddy 全站维护路由构建、坚盾守护仅手动开启/评分收紧/边缘规则、降级兜底限流均覆盖；测试数据写在项目内 `tests/_tmp/` 并自动清理）。
+当前结果：**64 passed**（Python 3.12；Redis 协议路径/降级/恢复、ONNX 导出/Attention 加载与排序、DoS/CC/NPING 规则、紧急关停/维护模式、Caddy 全站维护路由构建、坚盾守护仅手动开启/评分收紧/边缘规则、EDR 只读视图/薄弱扫描/AC 特征码、降级兜底限流均覆盖；测试数据写在项目内 `tests/_tmp/` 并自动清理）。
 
 ### 9.2 测试覆盖矩阵
 
@@ -825,6 +836,7 @@ pytest -q
 | `tests/test_host_emergency.py` | 主机层 Caddy 维护配置：在 HTTPS server 最前面插入维护页/302 路由、保留 HTTP 301、幂等与不修改原配置、保留本机 admin 监听；默认关闭时不触发宿主操作 |
 | `tests/test_shield.py` | 坚盾仅手动开关：干净请求放行、自动化/可疑请求 block+`shield_mode`、退出恢复；复杂多向量攻击不自动进入；手动开启后审计/生效；普通高频不误触发；鉴权/输入校验；失败率阈值降级 |
 | `tests/test_host_shield.py` | 坚盾 Caddy 规则：HSTS/UA/探测/签发路径拦截/全站只读/HTTP 80→308 的配置构建，不修改原配置并保留 admin 监听 |
+| `tests/test_edr.py` | EDR 只读页面/总览/薄弱设置/特征扫描 API 鉴权；AC 加载 signature-base 与本地特征、模式匹配；评分命中 `signature_match` 直接 block |
 
 ### 9.3 端到端冒烟（真实 Uvicorn）
 
@@ -925,6 +937,8 @@ risk-engine/
 │   ├── host_emergency.py  # 主机层全站紧急关停：Caddy Admin API 维护路由/恢复
 │   ├── shield.py          # 坚盾守护：仅手动状态/审计/评分收紧参数
 │   ├── host_shield.py     # 坚盾边缘：强制 HTTPS/HSTS、只读、拒绝可疑 UA/探测/签发
+│   ├── signatures.py      # Aho-Corasick 多模式特征码加载/扫描（本地 + Neo23x0/signature-base）
+│   ├── edr.py             # 只读 EDR-lite：防火墙/端口/内存行为/薄弱扫描/AC 扫描
 │   ├── rules.py           # 9 核心信号 + DoS/CC/NPING 3 攻击信号与可解释原因
 │   ├── features.py        # 8 维序列特征（模型输入契约）
 │   ├── scorer.py          # ModelManager（ONNX）+ 规则/模型融合
@@ -934,7 +948,8 @@ risk-engine/
 │   ├── appeal.py          # 申诉提交/查询/challenge/附件校验
 │   ├── admin.py           # 管理页面/登录/API/审核/放行/策略
 │   └── static/
-│       ├── admin.html / appeal.html
+│       ├── admin.html / appeal.html / edr.html
+│       ├── assets/edr.css / edr.js   # EDR 独立视图
 │       └── assets/        # base.css、admin.css、appeal.css、admin.js、appeal.js、logo.svg
 ├── policies/
 │   ├── rules.json         # 默认策略（阈值/权重/频率/模型/fail_mode）
@@ -955,6 +970,8 @@ risk-engine/
 │   ├── ATTENTION_MODEL.md # 低慢攻击 Attention 模型卡（数据/指标/灰度/回滚）
 │   ├── HOST_EMERGENCY.md  # 全站紧急关停（Caddy/HAProxy 边界、操作、限制）
 │   ├── SHIELD_MODE.md     # 坚盾守护模式（措施、实测攻防、调研与后续有效加固）
+│   ├── EDR.md             # EDR 只读视图、特征库许可、主防模型现状、实测与 root agent 路线
+├── signatures/            # local-signatures.json + signature-base/（DRL 1.1 LICENSE + iocs）
 │   ├── FRONTEND_CONTRACT.md
 │   └── FRONTEND_NOTES.md
 ├── Dockerfile
@@ -1008,7 +1025,7 @@ risk-engine/
 | 模型目录探测与回退 | `ModelManager`、`/healthz`、模型测试 |
 | Dockerfile / docker-compose（api + redis）/ 本地启动脚本 | 根目录 `Dockerfile`、`docker-compose.yml`、`start.sh`、`start.ps1` |
 | `.env.example`、README（启动/配置/API 示例） | 本文件与 `.env.example` |
-| pytest + 示例 curl | `tests/`（60 passed）、`scripts/curl_examples.sh`、`scripts/smoke_test.py`、`examples/` |
+| pytest + 示例 curl | `tests/`（64 passed）、`scripts/curl_examples.sh`、`scripts/smoke_test.py`、`examples/` |
 | 中文关键逻辑注释、不省略关键实现 | 各模块中文注释；全部功能可运行 |
 
 ---
