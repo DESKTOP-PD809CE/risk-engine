@@ -215,6 +215,9 @@ curl -sS -X POST http://127.0.0.1:8080/admin/policy/reload \
 | `TRUST_PROXY_HEADERS` | `false` | 仅在受信任反向代理后开启（影响申诉/登录限流的客户端 IP 取值）；管理面回环校验始终用 socket IP |
 | `LOG_LEVEL` | `INFO` | 日志级别 |
 | `ENABLE_DOCS` | `false` | 是否开放 `/openapi.json`（Swagger UI 未启用，避免外链资源） |
+| `HOST_EMERGENCY_ENABLED` | `false` | 是否启用主机层紧急关停（通过本机 Caddy Admin API 把全部指定站点 80/443 切到维护页） |
+| `HOST_EMERGENCY_CADDY_ADMIN` | `http://127.0.0.1:2019` | 本机 Caddy Admin API，只允许回环地址 |
+| `HOST_EMERGENCY_CADDY_HOSTS` | `lamio.site,www.lamio.site,opanda.tech,www.opanda.tech,notes.lamio.site` | 纳入维护的业务域名（全 Caddy 站点） |
 
 策略内的阈值、权重、频率参数、动作 TTL、失败策略、模型编排见 [policies/README.md](policies/README.md)。
 
@@ -628,7 +631,9 @@ curl -sS "$BASE/admin/api/audit?page=1&page_size=20" -H "$AUTH"
   - 操作写入审计 `emergency.enable` / `emergency.disable`。
 - 关闭后立即恢复业务；状态文件为 `{"enabled":false,...}`。
 - 部署在隐藏端口网关之后时，网关同时读取该状态文件：除隐藏登录入口、`/admin*`、`/maintenance` 外，所有业务入口也统一跳转维护页（维护窗口 = 隐藏网关端口本身）。
-- 说明：本能力管理的是 **Risk Engine 自身业务入口**；同机其他业务端口（如 80/443 的独立站点）需由宿主机/安全组或各自服务另行关停（当前部署用户无 root 权限，无法代为操作）。
+- **主机层全站维护（可选，`HOST_EMERGENCY_ENABLED=true`）**：通过本机 Caddy Admin API 给所有监听 :443 的 server 最前面插入维护路由——`lamio.site / www.lamio.site / opanda.tech / www.opanda.tech / notes.lamio.site` 任意路径 **302 → `https://<host>/maintenance`**，该页由 Caddy 直接返回 503（约 30 秒自动刷新）；HTTP 80 保持原有的 301→HTTPS 后进入维护。恢复时 `sudo -n systemctl reload caddy` 从 Caddyfile 还原，失败回退应急前备份；配置备份与状态见 `DATA_DIR/caddy-maintenance-backup.json`。响应中返回 `host_ok` / `host`，控制台会显示主机层切换失败告警。
+- **范围选择**：当前部署按「全部 Caddy 站点」纳入（B 方案）；**SMTP 25、RDP 3389、SSH、8444 pclass 未纳入，保持原样**。因此 8444 业务接口不会返回维护页；如需全部停用，需另行扩展 HAProxy/pclass 层。
+- **重要限制**：Caddy 维护路由是运行时配置（由 Admin API 应用），不是写入 Caddyfile；若维护期间 Caddy 被重启，它会重新加载 Caddyfile 而恢复站点。此时重新触发一次「紧急关停」即可重新应用（backup 仍可用）；持久化根因需在 root 侧 Caddyfile/helper 完成。另：该模式依赖本机 Caddy Admin API 与 `sudo -n systemctl reload caddy`，属于可信运维配置，不是硬隔离。
 
 ---
 
@@ -792,7 +797,7 @@ pip install -r requirements-dev.txt
 pytest -q
 ```
 
-当前结果：**52 passed**（Python 3.12；Redis 协议路径/降级/恢复、ONNX 导出/Attention 加载与排序、DoS/CC/NPING 规则、紧急关停/维护模式、降级兜底限流均覆盖；测试数据写在项目内 `tests/_tmp/` 并自动清理）。
+当前结果：**54 passed**（Python 3.12；Redis 协议路径/降级/恢复、ONNX 导出/Attention 加载与排序、DoS/CC/NPING 规则、紧急关停/维护模式、Caddy 全站维护路由构建、降级兜底限流均覆盖；测试数据写在项目内 `tests/_tmp/` 并自动清理）。
 
 ### 9.2 测试覆盖矩阵
 
@@ -806,6 +811,7 @@ pytest -q
 | `tests/test_model.py` | 空模型目录 → rules_only；导出 `gru.onnx` 后热重载 → loaded/model_used；transformer 候选；随仓库 `attention.onnx` 自动加载且低慢攻击序列得分显著高于正常序列；损坏/推理异常模型回退且不泄露、指标记录 |
 | `tests/test_attack_rules.py` | DoS 站点 QPS/网络洪泛；CC 多 IP/热点集中；NPING ICMP/端口扫描；仅形态不误报；新字段严格校验 |
 | `tests/test_emergency.py` | 紧急关停：API 503 MAINTENANCE、页面 302 维护页、管理/健康/指标可用；状态持久化；未登录拒绝写操作 |
+| `tests/test_host_emergency.py` | 主机层 Caddy 维护配置：在 HTTPS server 最前面插入维护页/302 路由、保留 HTTP 301、幂等与不修改原配置、保留本机 admin 监听；默认关闭时不触发宿主操作 |
 
 ### 9.3 端到端冒烟（真实 Uvicorn）
 
@@ -903,6 +909,7 @@ risk-engine/
 │   ├── metrics.py         # Prometheus 文本指标与 HTTP 指标中间件
 │   ├── policy.py          # 策略校验、原子写盘、热更新、模型编排校验
 │   ├── maintenance.py     # 紧急关停/维护模式状态、业务拦截中间件与维护页
+│   ├── host_emergency.py  # 主机层全站紧急关停：Caddy Admin API 维护路由/恢复
 │   ├── rules.py           # 9 核心信号 + DoS/CC/NPING 3 攻击信号与可解释原因
 │   ├── features.py        # 8 维序列特征（模型输入契约）
 │   ├── scorer.py          # ModelManager（ONNX）+ 规则/模型融合
@@ -931,6 +938,7 @@ risk-engine/
 ├── docs/
 │   ├── DESIGN.md          # 架构/评分/降级/安全/扩展点
 │   ├── ATTENTION_MODEL.md # 低慢攻击 Attention 模型卡（数据/指标/灰度/回滚）
+│   ├── HOST_EMERGENCY.md  # 全站紧急关停（Caddy/HAProxy 边界、操作、限制）
 │   ├── FRONTEND_CONTRACT.md
 │   └── FRONTEND_NOTES.md
 ├── Dockerfile
@@ -984,7 +992,7 @@ risk-engine/
 | 模型目录探测与回退 | `ModelManager`、`/healthz`、模型测试 |
 | Dockerfile / docker-compose（api + redis）/ 本地启动脚本 | 根目录 `Dockerfile`、`docker-compose.yml`、`start.sh`、`start.ps1` |
 | `.env.example`、README（启动/配置/API 示例） | 本文件与 `.env.example` |
-| pytest + 示例 curl | `tests/`（52 passed）、`scripts/curl_examples.sh`、`scripts/smoke_test.py`、`examples/` |
+| pytest + 示例 curl | `tests/`（54 passed）、`scripts/curl_examples.sh`、`scripts/smoke_test.py`、`examples/` |
 | 中文关键逻辑注释、不省略关键实现 | 各模块中文注释；全部功能可运行 |
 
 ---

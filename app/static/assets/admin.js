@@ -1200,7 +1200,7 @@
     els.emergencyBanner.hidden = !e.enabled;
     if (els.emergencyBannerText) {
       els.emergencyBannerText.textContent = e.enabled
-        ? `${e.message || '业务接口已停止，页面请求正在跳转维护页'}（管理控制台保持可用，可随时恢复）`
+        ? `${e.message || '全部站点与业务接口已切换维护页'}（管理控制台保持可用，可随时恢复）`
         : '';
     }
   }

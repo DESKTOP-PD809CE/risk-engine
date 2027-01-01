@@ -31,6 +31,7 @@ from .constants import (
     TICKET_RE,
 )
 from .errors import AppError, get_request_id
+from .host_emergency import apply_host_emergency
 from .maintenance import read_state, write_state
 from .privacy import hash_ip, mask_ip, safe_origin_matches
 from .schemas import (
@@ -455,12 +456,44 @@ def admin_emergency_set(payload: EmergencyInput, request: Request) -> JSONRespon
     message = payload.message
     if message is not None:
         message = " ".join(message.replace("\r", " ").replace("\n", " ").split())[:300]
-    state = write_state(
-        ctx.settings.data_dir,
-        enabled=payload.enabled,
-        message=message,
-        updated_by=actor,
-    )
+    current = read_state(ctx.settings.data_dir)
+    effective_message = message if message is not None else current.get("message", "")
+    host_result: dict[str, Any] = {}
+    host_ok = False
+    if payload.enabled:
+        # 先写维护状态，确保 Risk Engine / 网关立刻停止业务，再切换主机层 Caddy。
+        state = write_state(
+            ctx.settings.data_dir,
+            enabled=True,
+            message=message,
+            updated_by=actor,
+        )
+        host_result = apply_host_emergency(
+            ctx.settings.data_dir, enabled=True, message=state.get("message", ""),
+        )
+        host_ok = bool(host_result.get("applied")) or host_result.get("reason") == "HOST_EMERGENCY_ENABLED=false"
+        notice = (
+            "已进入紧急维护模式：Risk Engine、隐藏网关及全部站点已停止业务。"
+            if host_ok
+            else f"已进入紧急维护模式，但站点维护页切换失败：{host_result.get('warning') or host_result.get('error') or '未知错误'}"
+        )
+    else:
+        # 先恢复主机层（Caddy 重新加载 Caddyfile）；失败则保持维护状态，避免半开半关。
+        host_result = apply_host_emergency(
+            ctx.settings.data_dir, enabled=False, message=effective_message,
+        )
+        host_ok = bool(host_result.get("applied")) or host_result.get("reason") == "HOST_EMERGENCY_ENABLED=false"
+        if host_ok:
+            state = write_state(
+                ctx.settings.data_dir,
+                enabled=False,
+                message=message,
+                updated_by=actor,
+            )
+            notice = "已恢复业务运行。"
+        else:
+            state = current
+            notice = f"站点恢复失败，仍保持维护模式：{host_result.get('warning') or host_result.get('error') or '未知错误'}"
     try:
         _audit(
             ctx,
@@ -468,21 +501,32 @@ def admin_emergency_set(payload: EmergencyInput, request: Request) -> JSONRespon
             action="emergency.enable" if payload.enabled else "emergency.disable",
             target_type="service",
             target_id="maintenance",
-            detail={"enabled": payload.enabled, "message": state.get("message", "")},
+            detail={
+                "enabled": payload.enabled,
+                "message": state.get("message", ""),
+                "host_ok": host_ok,
+                "host": {
+                    "applied": host_result.get("applied"),
+                    "method": host_result.get("method"),
+                    "warning": host_result.get("warning") or host_result.get("error") or "",
+                },
+            },
             request_id=request_id,
         )
     except Exception:
         logger.exception("emergency_audit_failed request_id=%s", request_id)
     logger.warning(
-        "emergency_mode_changed request_id=%s actor=%s enabled=%s",
-        request_id, actor, payload.enabled,
+        "emergency_mode_changed request_id=%s actor=%s enabled=%s host_ok=%s",
+        request_id, actor, payload.enabled, host_ok,
     )
     return JSONResponse(
         content={
             "request_id": request_id,
             "ok": True,
             **state,
-            "notice": "已进入紧急维护模式：业务接口已停止。" if payload.enabled else "已恢复业务运行。",
+            "host_ok": host_ok,
+            "host": host_result,
+            "notice": notice,
         },
         headers={"Cache-Control": "no-store"},
     )

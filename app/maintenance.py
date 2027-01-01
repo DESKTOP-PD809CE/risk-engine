@@ -125,7 +125,7 @@ class MaintenanceMiddleware(BaseHTTPMiddleware):
         return response
 
 
-def maintenance_page_html(state: dict[str, Any]) -> str:
+def maintenance_page_html(state: dict[str, Any], *, footer: str = "观澜 · 反爬虫行为风险引擎 · 维护窗口") -> str:
     import html
 
     enabled = bool(state.get("enabled"))
@@ -147,5 +147,4 @@ def maintenance_page_html(state: dict[str, Any]) -> str:
 h1{{font-size:24px;margin:0 0 14px}}.msg{{font-size:15px;line-height:1.8;color:#d7e2f0;margin:0 0 10px}}.sub{{font-size:13px;color:#8ea2ba;line-height:1.7;margin:0}}
 .line{{height:1px;background:linear-gradient(90deg,transparent,#2b3e57,transparent);margin:24px 0 16px}}
 .foot{{font-size:12px;color:#71839a}}
-</style></head><body><main class="card"><div class="logo">R</div><h1>{title}</h1>{body}<div class="line"></div><div class="foot">观澜 · 反爬虫行为风险引擎 · 维护窗口</div></main></body></html>"""
-
+</style></head><body><main class="card"><div class="logo">R</div><h1>{title}</h1>{body}<div class="line"></div><div class="foot">{html.escape(footer)}</div></main></body></html>"""
