@@ -1282,7 +1282,7 @@
       : '坚盾守护：高风险攻击环境下启用只读/拒绝可疑流量/阈值降级/强制 HTTPS';
     els.shieldBanner.hidden = !s.enabled;
     if (els.shieldBannerText) {
-      const src = s.activated_by === 'auto' ? '自动触发' : '管理员开启';
+      const src = '手动开启';
       els.shieldBannerText.textContent = s.enabled
         ? `${s.message || '可疑流量全部拒绝，爆破阈值已收紧，业务站点只读，强制 HTTPS'}（${src}${s.reason ? ' · ' + s.reason : ''}；管理台保持可用，可随时退出）`
         : '';

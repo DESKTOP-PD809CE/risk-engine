@@ -639,12 +639,12 @@ curl -sS "$BASE/admin/api/audit?page=1&page_size=20" -H "$AUTH"
 ### 4.9 坚盾守护模式（Shield Mode）
 
 - 入口：控制台顶部 **「坚盾守护 / 退出坚盾」** 按钮，或 `GET/POST /admin/api/shield`；`/healthz` 返回 `shield` 状态。
-- **自动触发**：60 秒窗口内出现多向量攻击证据（至少 2 类 DoS/CC/NPING，或 1 类攻击 + ≥2 类其他证据，或 ≥5 类证据）自动进入（`activated_by=auto`，写审计/指标）；管理员手动退出。普通单客户端高频不误触发。
+- **仅手动开启**：不会因评分/攻击信号自动进入；必须由管理员点击「坚盾守护」或调用 `POST /admin/api/shield`（`activated_by=admin`、`reason=manual_enable`，写审计/指标）。复杂多向量攻击即使被规则 block，也不会改变坚盾状态；管理员可随时手动退出。
 - **评分收紧**（始终生效）：阈值 `challenge=0.15 / throttle=0.30 / block=0.45`；模型异常阈值 0.5；失败率起算 25%→12%、饱和 80%→52%；频率阈值 ×0.5；攻击阈值 ×0.6；任一规则原因/可疑信号(`dos/cc/nping≥0.25`，其他≥0.6)/模型分≥0.5 → **直接 block + `shield_mode`**；响应含 `shield`/`shield_triggered`。
 - **边缘加固**（`HOST_SHIELD_ENABLED=true` 且非紧急关停）：全部 Caddy 站点 HTTP 80 → **308 强制 HTTPS**；HSTS（`max-age=63072000; includeSubDomains; preload`）；拒绝空/脚本/扫描器 UA、探测路径（.env/.git/wp-admin/../actuator…）、`/pclass`/`/api` 管理/许可/账户/签发路径；**全站只读**（POST/PUT/PATCH/DELETE/TRACE/CONNECT → 403），从而暂停账户/许可签发、登录爆破与写入，GET/HEAD 仍可用。
 - **不涉及**：42719 管理窗口保持可用；8444 pclass、25 SMTP、3389 RDP、SSH 不在本模式范围。紧急关停恢复后若坚盾仍开启会自动重新应用边缘规则。
-- **更多措施、调研与实测记录**：见 [docs/SHIELD_MODE.md](docs/SHIELD_MODE.md)（含自动触发→只读/强制 HTTPS/拒绝/恢复的生产模拟攻防；并列出 WAF/CC 清洗、账号锁定退避、会话撤销/凭证轮换、CI/CD签发冻结、管理面 IP 白名单等后续措施）。
-- **限制**：边缘只读覆盖所有 HTTP 签发接口，但服务器本机 CLI/管理员后台签发仍需人工暂停；Caddy 运行时规则在 Caddy 重启后会丢失，需要重新开启/应用；自动触发依赖评分遥测可信（公开评分接口可被伪造遥测误触发，生产应限制来源/签名）。`HOST_SHIELD_ENABLED=false` 时仅 Risk Engine 评分收紧，不改 Caddy。
+- **更多措施、调研与实测记录**：见 [docs/SHIELD_MODE.md](docs/SHIELD_MODE.md)（含手动开启→只读/强制 HTTPS/拒绝/恢复的模拟攻防；并列出 WAF/CC 清洗、账号锁定退避、会话撤销/凭证轮换、CI/CD签发冻结、管理面 IP 白名单等后续措施）。
+- **限制**：边缘只读覆盖所有 HTTP 签发接口，但服务器本机 CLI/管理员后台签发仍需人工暂停；Caddy 运行时规则在 Caddy 重启后会丢失，需要重新开启/应用；坚盾不会自动触发，若需攻击时快速启用，请结合告警/值班流程由管理员手动操作。`HOST_SHIELD_ENABLED=false` 时仅 Risk Engine 评分收紧，不改 Caddy。
 
 ---
 
@@ -808,7 +808,7 @@ pip install -r requirements-dev.txt
 pytest -q
 ```
 
-当前结果：**60 passed**（Python 3.12；Redis 协议路径/降级/恢复、ONNX 导出/Attention 加载与排序、DoS/CC/NPING 规则、紧急关停/维护模式、Caddy 全站维护路由构建、坚盾守护评分/自动触发/边缘规则、降级兜底限流均覆盖；测试数据写在项目内 `tests/_tmp/` 并自动清理）。
+当前结果：**60 passed**（Python 3.12；Redis 协议路径/降级/恢复、ONNX 导出/Attention 加载与排序、DoS/CC/NPING 规则、紧急关停/维护模式、Caddy 全站维护路由构建、坚盾守护仅手动开启/评分收紧/边缘规则、降级兜底限流均覆盖；测试数据写在项目内 `tests/_tmp/` 并自动清理）。
 
 ### 9.2 测试覆盖矩阵
 
@@ -823,7 +823,7 @@ pytest -q
 | `tests/test_attack_rules.py` | DoS 站点 QPS/网络洪泛；CC 多 IP/热点集中；NPING ICMP/端口扫描；仅形态不误报；新字段严格校验 |
 | `tests/test_emergency.py` | 紧急关停：API 503 MAINTENANCE、页面 302 维护页、管理/健康/指标可用；状态持久化；未登录拒绝写操作 |
 | `tests/test_host_emergency.py` | 主机层 Caddy 维护配置：在 HTTPS server 最前面插入维护页/302 路由、保留 HTTP 301、幂等与不修改原配置、保留本机 admin 监听；默认关闭时不触发宿主操作 |
-| `tests/test_shield.py` | 坚盾手动开关：干净请求放行、自动化/可疑请求 block+`shield_mode`、退出恢复；复杂多向量自动触发+审计；普通高频不误触发；鉴权/输入校验；失败率阈值降级 |
+| `tests/test_shield.py` | 坚盾仅手动开关：干净请求放行、自动化/可疑请求 block+`shield_mode`、退出恢复；复杂多向量攻击不自动进入；手动开启后审计/生效；普通高频不误触发；鉴权/输入校验；失败率阈值降级 |
 | `tests/test_host_shield.py` | 坚盾 Caddy 规则：HSTS/UA/探测/签发路径拦截/全站只读/HTTP 80→308 的配置构建，不修改原配置并保留 admin 监听 |
 
 ### 9.3 端到端冒烟（真实 Uvicorn）
@@ -923,7 +923,7 @@ risk-engine/
 │   ├── policy.py          # 策略校验、原子写盘、热更新、模型编排校验
 │   ├── maintenance.py     # 紧急关停/维护模式状态、业务拦截中间件与维护页
 │   ├── host_emergency.py  # 主机层全站紧急关停：Caddy Admin API 维护路由/恢复
-│   ├── shield.py          # 坚盾守护：状态/自动触发/审计/评分收紧参数
+│   ├── shield.py          # 坚盾守护：仅手动状态/审计/评分收紧参数
 │   ├── host_shield.py     # 坚盾边缘：强制 HTTPS/HSTS、只读、拒绝可疑 UA/探测/签发
 │   ├── rules.py           # 9 核心信号 + DoS/CC/NPING 3 攻击信号与可解释原因
 │   ├── features.py        # 8 维序列特征（模型输入契约）

@@ -2,14 +2,11 @@
 
 > 面向「高度针对性 / 复杂网络攻击」的可用性受限安全模式。参考华为鸿蒙「坚盾守护模式」的**主动启用、收缩攻击面、限制功能、可查询状态、可手动退出**思路（[*鸿蒙电脑如何使用坚盾守护模式*](https://consumer.huawei.com/cn/support/content/zh-cn16046669/)、[ArkWeb 坚盾守护模式](https://developer.huawei.com/consumer/cn/doc/HarmonyOS-Guides/web-secure-shield-mode)），结合本项目的规则引擎、边缘 Caddy 与多站点环境实现。
 
-## 1. 何时进入
+## 1. 何时进入（仅手动）
 
-- **自动触发（复杂多向量攻击）**：Risk Engine 在一次评分结果中观察到攻击/风险类别；窗口内（60 秒）满足任一条件即自动进入 `activated_by=auto`：
-  - 至少 2 类攻击向量：`dos_flood`、`cc_attack`、`nping_attack`；
-  - 至少 1 类攻击向量 + 至少 2 类其他证据（自动化、代理、高失败、路径探测、高频、行为异常、模型异常）；
-  - 无攻击向量但累计至少 5 类证据（保守兜底）。
-- **手动开启**：管理台顶部「坚盾守护」按钮，或 `POST /admin/api/shield {"enabled":true}`。
-- 自动进入后由管理员手动退出；不会自动过期（避免攻击者用间歇流量诱导自动解除）。测试验证：单客户端普通高频/自动化不会误触发（需多向量/多类证据）。
+- **只由管理员手动开启**：管理台顶部「坚盾守护」按钮，或 `POST /admin/api/shield {"enabled":true}`；状态为 `activated_by=admin`、`reason=manual_enable`。
+- **不会自动进入**：Risk Engine 观察到复杂多向量攻击（DoS+CC+NPING+自动化等）时，仍按普通规则评分/block，但**不会改变坚盾状态**（`shield=false`、`shield_triggered=false`）；必须管理员确认后手动开启。
+- 由管理员手动退出；不会自动过期。`shield_triggered` 字段保留用于兼容，始终为 `false`。
 
 ## 2. 开启后的措施
 
@@ -18,7 +15,7 @@
 - **可疑流量全部拒绝**：追加 `shield_mode`；只要存在任一规则原因、任一分项信号达可疑线（攻击信号 ≥0.25，其他 ≥0.6）或模型异常分 ≥0.5，动作直接升级为 **block**。
 - **阈值降级**：最终阈值收紧为 `challenge=0.15 / throttle=0.30 / block=0.45`；模型异常原因阈值降到 0.5。
 - **爆破/失败阈值降级**：失败率起算点 25% → **12%**，饱和点 80% → 52%；样本达到 2 条即按满权重；频率 warn/max 阈值统一 ×0.5；DoS/CC/NPING 攻击阈值 warn/max 统一 ×0.6。策略文件本身不变，退出即恢复。
-- 评分响应新增 `shield` / `shield_triggered` 字段；自动触发会写入审计 `shield.enable`（actor=system）。
+- 评分响应新增 `shield` / `shield_triggered` 字段；手动开启/退出写入审计 `shield.enable` / `shield.disable`（actor=管理员）。
 - **人工放行白名单优先级**：仍高于自动判定（保留 `manual_allow`）；如安全要求连白名单也失效，可另行配置。
 
 ### 2.2 边缘 Caddy（`HOST_SHIELD_ENABLED=true` 且非紧急关停时）
@@ -41,7 +38,7 @@
 - `GET /admin/api/shield`：当前状态（enabled / activated_by / reason / trigger / host_ok / host / message）。
 - `POST /admin/api/shield {"enabled": true|false, "message":"可选"}`：管理员开关；写审计 `shield.enable` / `shield.disable`。
 - 状态文件：`DATA_DIR/shield.json`；Caddy 备份：`DATA_DIR/caddy-shield-backup.json`（恢复成功即删）。
-- `/healthz` 返回 `shield` 状态；控制台顶部「坚盾守护 / 退出坚盾」按钮与蓝色横幅，自动触发会显示「自动触发」。
+- `/healthz` 返回 `shield` 状态；控制台顶部「坚盾守护 / 退出坚盾」按钮与蓝色横幅（手动开启来源）。
 
 ### 2.4 与紧急关停的关系
 
@@ -50,14 +47,20 @@
 - 退出坚盾：`sudo -n systemctl reload caddy` 还原 Caddyfile；失败回退坚盾前配置；再失败保持坚盾状态并报错。
 - 已知限制：Caddy 运行时规则在 Caddy 重启后会丢失（需重新开启坚盾/重新应用）；与紧急关停相同，真正持久化需要 root 侧 Caddyfile 或 helper。`shield.json` 不会自动触发 Caddy 重放。
 
-## 3. 生产模拟攻防记录（2027-01-01 20:50，已恢复）
+## 3. 生产模拟攻防记录（2027-01-01 手动版，已恢复）
 
-**攻击阶段** — 向 Risk Engine 发送复合 DoS+CC+NPING+自动化载荷（一个请求同时携带站点/路径聚合与网络遥测）：
+**阶段一：复杂攻击不自动进入** — 向 Risk Engine 发送复合 DoS+CC+NPING+自动化载荷（一个请求同时携带站点/路径聚合与网络遥测）：
 
 | 观察 | 结果 |
 | --- | --- |
-| 评分响应 | 200，`action=block`，`shield=true`，`shield_triggered=true`；reasons 含 `dos_flood/cc_attack/nping_attack/automation_detected/shield_mode`；score 0.654 |
-| 自动状态 | `enabled=true`，`activated_by=auto`，`reason=complex_multi_vector_attack`，`host_ok=true`；trigger 类别含 dos_flood/cc_attack/nping_attack/automation |
+| 未手动开启时响应 | 200，`action=throttle`、`shield=false`、`shield_triggered=false`、score 0.654；状态仍 disabled（不会自动进入） |
+| 手动 POST `/admin/api/shield {"enabled":true}` | 200，`enabled=true`，`activated_by=admin`，`reason=manual_enable`，`host_ok=true` |
+
+**阶段二：手动开启后的边缘/评分加固** — 同一攻击载荷与边缘探测：
+
+| 观察 | 结果 |
+| --- | --- |
+| 手动开启后评分响应 | 200，`action=block`，`shield=true`，`shield_triggered=false`，score 0.654；reasons 含攻击/自动化原因与 `shield_mode` |
 | 正常浏览器 GET `https://www.lamio.site/` | **200**，HSTS 响应头存在（未被误杀） |
 | `http://www.lamio.site/` | **308** → `https://www.lamio.site/` |
 | `POST https://www.lamio.site/pclass/api/login`（浏览器 UA） | **403**，`SHIELD_MODE: read-only...`（账户签发/登录/写入冻结） |
@@ -85,8 +88,8 @@
 4. **账号/许可签发冻结**：在应用层设置 issuance kill-switch 与审批，而不只靠边缘只读；HTTP 侧本轮已通过只读全部拦截，但**服务器本机 CLI/管理员后台签发仍需操作员暂停**（边缘看不到本机进程）。`shield.json` 可作为其他服务检查的状态源；建议后续把 PClass/签发器接到该状态并增加 `issuance_frozen` 审计。
 5. **最小攻击面（鸿蒙思路）**：坚盾期间停用非必要功能（JIT/WebAssembly/PDF 预览/陌生人链接图片等）；对本站可进一步停用文件上传、备份接口、AI 分析、搜索、公开注册、第三方回调，仅保留只读内容与管理窗口。当前已做到全站 HTTP 只读；可扩展为“白名单可用路径”。
 6. **管理面隔离**：管理台仅隐藏端口 + 2FA/密码 + 会话绑定 IP/UA；坚盾期间建议只允许管理员 IP 白名单访问 42719，并禁止新管理员登录（保留现有会话退出）。
-7. **触发可信度与抗滥用**：自动触发依赖 `/v1/risk/score` 的聚合/网络遥测；若评分接口对不可信调用方开放，攻击者可伪造多向量遥测诱导进入坚盾（拒绝服务）。建议评分 API 仅内网/签名来源，遥测带来源认证；自动触发增加“至少 N 个独立来源/会话”条件与管理通知。当前已用 60 秒窗口+多向量/多类别条件降低误触发，但仍是可信内网假设。
-8. **可观测性与演练**：对 `shield_mode`、激活次数、403 原因、只读拒绝、登录失败、Caddy reload 失败设告警；定期桌面演练（自动触发→只读/HTTPS/拒绝/恢复）；保留审计与基线配置备份。当前已写 `shield.enable/disable` 审计、`shield_activations_total{by}`、`shield_mode` gauge，并完成上述生产模拟攻防。
+7. **人工决策与告警辅助**：坚盾仅手动开启，避免评分遥测被污染/公开评分接口被伪造多向量信号诱导进入坚盾（拒绝服务）。建议对多向量攻击/登录失败/403 激增设值班告警，由管理员按预案手动开启；评分 API 仍应仅限内网/签名来源，遥测带来源认证。
+8. **可观测性与演练**：对 `shield_mode`、激活次数、403 原因、只读拒绝、登录失败、Caddy reload 失败设告警；定期桌面演练（手动开启→只读/HTTPS/拒绝/恢复）；保留审计与基线配置备份。当前已写 `shield.enable/disable` 审计、`shield_activations_total{by}`、`shield_mode` gauge，并完成上述生产模拟攻防。
 9. **网络层与主机层**：HAProxy 可加 `tcp-request connection`/`stick-table` 速率限制、连接上限、SYN cookie；云安全组可先清洗/限流；主机层 `ulimit`、systemd `MemoryMax` 等。当前 Caddy/HAProxy 配置由另一组运维脚本管理，未在本轮改动。
 10. **纵深防御**：对关键 API 加 mTLS、IP 白名单、WAF 规则、异常出站检测、备份离线校验；避免单靠“一个模式”解决高级攻击。坚盾模式也保留完全退出/手动管理的 break-glass 路径。
 
@@ -97,5 +100,5 @@ HOST_SHIELD_ENABLED=true   # 生产启用边缘坚盾；默认 false
 ```
 
 - 环境默认 false，本地测试不触发 Caddy。
-- 自动触发阈值/窗口见 `app/shield.py` 顶部常量（`SHIELD_THRESHOLDS`、`SHIELD_RATE_SCALE`、`SHIELD_ATTACK_SCALE`、`SHIELD_SUSPICION_SIGNAL`、`SHIELD_MODEL_SUSPICION`、`SHIELD_WINDOW_SECONDS`）。
-- 若需更保守：提高 `SHIELD_WINDOW_SECONDS`、要求更多独立来源；若需更强：把自动触发改为“仅告警+建议人工开启”，或加入 HAProxy/云 WAF 层限速。
+- 评分收紧参数见 `app/shield.py` 顶部常量（`SHIELD_THRESHOLDS`、`SHIELD_RATE_SCALE`、`SHIELD_ATTACK_SCALE`、`SHIELD_SUSPICION_SIGNAL`、`SHIELD_MODEL_SUSPICION`）；`SHIELD_WINDOW_SECONDS` 为旧自动触发保留常量，现不参与状态切换。
+- 坚盾不会自动触发；需要更快响应可配置告警/值班预案，由管理员手动开启，或后续加入 HAProxy/云 WAF 层限速。

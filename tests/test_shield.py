@@ -1,4 +1,4 @@
-"""坚盾守护模式：手动/自动触发、评分收紧、只读/签发冻结与恢复。"""
+"""坚盾守护模式：仅手动开启（复杂攻击也不自动进入）、评分收紧与恢复。"""
 from __future__ import annotations
 
 import pytest
@@ -48,10 +48,10 @@ def test_shield_manual_blocks_suspicious_and_restores(admin_client):
     assert after.json()["shield"] is False
 
 
-def test_shield_auto_triggers_on_complex_multi_vector_attack(admin_client):
-    login_admin(admin_client)
+def test_complex_attack_does_not_auto_enable_shield_manual_only(admin_client):
+    """复杂多向量攻击不会自动进入坚盾；必须管理员手动开启，之后才应用坚盾评分。"""
     attack = make_payload(
-        session_id="s-shield-auto",
+        session_id="s-shield-manual-only",
         ip="203.0.113.210",
         ua="python-requests/2.31.0",
         aggregate_signals={"global_qps": 250, "burst_ratio": 10, "path_qps": 120, "distinct_ips_1m": 300,
@@ -63,23 +63,24 @@ def test_shield_auto_triggers_on_complex_multi_vector_attack(admin_client):
     response = admin_client.post("/v1/risk/score", json=attack)
     assert response.status_code == 200, response.text
     data = response.json()
-    assert data["shield_triggered"] is True, data
-    assert data["shield"] is True
-    assert data["action"] == "block"
-    assert "shield_mode" in data["reasons"]
-
+    # 规则本身可以因攻击信号而 block，但坚盾状态不能自动改变
+    assert data["shield_triggered"] is False, data
+    assert data["shield"] is False, data
+    assert "shield_mode" not in data["reasons"]
     state = admin_client.get("/admin/api/shield").json()
-    assert state["enabled"] is True
-    assert state["activated_by"] == "auto"
-    assert state["reason"] == "complex_multi_vector_attack"
-    trigger = state["trigger"] or {}
-    assert {"dos_flood", "cc_attack", "nping_attack"}.issubset(set(trigger.get("attack_categories") or []))
-    assert any(item["action"] == "shield.enable" for item in admin_client.get("/admin/api/audit").json()["items"])
+    assert state["enabled"] is False
+    assert not any(item["action"] == "shield.enable" for item in admin_client.get("/admin/api/audit").json()["items"])
 
-    # 自动开启后，普通自动化请求也被直接拒绝
+    # 只有管理员手动开启后才进入坚盾，并应用 shield_mode
+    on = admin_client.post("/admin/api/shield", json={"enabled": True})
+    assert on.status_code == 200
+    assert on.json()["enabled"] is True
+    assert on.json()["activated_by"] == "admin"
+    assert on.json()["reason"] == "manual_enable"
+    assert any(item["action"] == "shield.enable" for item in admin_client.get("/admin/api/audit").json()["items"])
     follow = admin_client.post(
         "/v1/risk/score",
-        json=make_payload(ua="python-requests/2.31.0", session_id="s-shield-auto-2", ip="203.0.113.211"),
+        json=make_payload(ua="python-requests/2.31.0", session_id="s-shield-manual-2", ip="203.0.113.211"),
     )
     assert follow.status_code == 200
     assert follow.json()["action"] == "block"

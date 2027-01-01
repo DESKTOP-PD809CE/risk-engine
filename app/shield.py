@@ -4,8 +4,8 @@
 - Risk Engine 评分：更严格阈值、更低爆破/攻击阈值；任何可疑证据直接 block；追加 shield_mode；
 - 边缘（Caddy，可选 HOST_SHIELD_ENABLED）：强制 HTTPS(308) + HSTS，拒绝脚本/扫描器 UA、探测路径、
   高危管理/签发路径；所有站点只读（拒绝 POST/PUT/PATCH/DELETE），从而暂停账户/许可签发与业务写入；
-- 自动触发：短窗口内出现多类攻击证据（DoS/CC/NPING 多向量，或攻击向量叠加自动化/代理/失败/探测等）
-  时自动进入，activated_by=auto；管理台可随时手动开启/退出。
+- 仅手动进入：必须由管理员在控制台/管理 API 明确开启；评分链路不会自动进入（activated_by=admin）。
+  管理台可随时手动开启/退出；攻击信号只用于评分与观测，不改变坚盾状态。
 
 状态持久化在 DATA_DIR/shield.json；管理 API：GET/POST /admin/api/shield。
 """
@@ -253,44 +253,5 @@ class ShieldManager:
         return cats
 
     def observe(self, decision: Any, *, request_id: str | None = None) -> dict[str, Any] | None:
-        """观察一次评分结果；满足复杂多向量条件时自动开启坚盾模式。"""
-        if self.is_enabled():
-            return None
-        cats = self._categories(decision)
-        if not cats:
-            return None
-        now = _now()
-        with self._lock:
-            self._observations.append((now, cats))
-            while self._observations and (now - self._observations[0][0]) > SHIELD_WINDOW_SECONDS:
-                self._observations.popleft()
-            union: set[str] = set()
-            for _ts, item in self._observations:
-                union |= item
-            attack = union & set(_ATTACK_CATS)
-            other = union - set(_ATTACK_CATS)
-            triggered = (
-                len(attack) >= 2
-                or (len(attack) >= 1 and len(other) >= 2)
-                or len(union) >= 5
-            )
-            if not triggered:
-                return None
-            self._observations.clear()
-        trigger = {
-            "policy": "complex_multi_vector_attack",
-            "window_seconds": SHIELD_WINDOW_SECONDS,
-            "categories": sorted(union),
-            "attack_categories": sorted(attack),
-            "other_categories": sorted(other),
-            "request_id": request_id,
-            "detected_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now)),
-        }
-        state = self.enable(
-            activated_by="auto",
-            reason="complex_multi_vector_attack",
-            message=None,
-            trigger=trigger,
-            operator="system",
-        )
-        return {"triggered": True, "shield": state}
+        """坚盾模式不再由评分自动触发：仅管理员手动开启/退出，这里始终不改变状态。"""
+        return None
