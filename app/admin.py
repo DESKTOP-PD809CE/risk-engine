@@ -38,6 +38,7 @@ from .schemas import (
     AdminLoginInput,
     EmergencyInput,
     ManualReleaseInput,
+    ShieldInput,
     PolicyUpdateInput,
     ReviewInput,
 )
@@ -491,6 +492,15 @@ def admin_emergency_set(payload: EmergencyInput, request: Request) -> JSONRespon
                 updated_by=actor,
             )
             notice = "已恢复业务运行。"
+            if ctx.shield_manager.is_enabled():
+                # 紧急关停恢复时会从 Caddyfile 重新加载并丢掉运行时坚盾规则；
+                # 若坚盾仍处于开启状态，需重新应用边缘规则。
+                try:
+                    shield_state = ctx.shield_manager.reapply_host(emergency_active=False)
+                    if shield_state.get("host_ok") is False:
+                        notice = "已恢复业务运行，但坚盾边缘规则重新应用失败，请检查坚盾状态。"
+                except Exception:
+                    logger.exception("shield_reapply_after_emergency_failed")
         else:
             state = current
             notice = f"站点恢复失败，仍保持维护模式：{host_result.get('warning') or host_result.get('error') or '未知错误'}"
@@ -526,6 +536,85 @@ def admin_emergency_set(payload: EmergencyInput, request: Request) -> JSONRespon
             **state,
             "host_ok": host_ok,
             "host": host_result,
+            "notice": notice,
+        },
+        headers={"Cache-Control": "no-store"},
+    )
+
+
+# ---------------------------------------------------------------------------
+# 坚盾守护模式（Shield Mode）
+# ---------------------------------------------------------------------------
+@router.get("/admin/api/shield")
+def admin_shield_get(request: Request) -> JSONResponse:
+    ctx, _actor = _require_admin(request)
+    state = ctx.shield_manager.status()
+    return JSONResponse(
+        content={
+            "request_id": get_request_id(request),
+            "ok": True,
+            **state,
+        },
+        headers={"Cache-Control": "no-store"},
+    )
+
+
+@router.post("/admin/api/shield")
+def admin_shield_set(payload: ShieldInput, request: Request) -> JSONResponse:
+    """手动开启/退出坚盾守护模式。自动触发由评分链路的 ShieldManager.observe 完成。"""
+    ctx, actor = _require_admin(request)
+    request_id = get_request_id(request)
+    message = payload.message
+    if message is not None:
+        message = " ".join(message.replace("\r", " ").replace("\n", " ").split())[:300]
+    if payload.enabled:
+        state = ctx.shield_manager.enable(
+            activated_by="admin",
+            reason="manual_enable",
+            message=message,
+            trigger={"policy": "manual_enable", "request_id": request_id},
+            operator=actor,
+        )
+        notice = (
+            "已开启坚盾守护模式：可疑流量全部拒绝，爆破阈值已降级，边缘只读并强制 HTTPS。"
+            if state.get("host_ok")
+            else f"已开启坚盾守护模式（规则评分生效），但边缘规则下发失败：{(state.get('host') or {}).get('warning') or (state.get('host') or {}).get('error') or '未知错误'}"
+        )
+    else:
+        state = ctx.shield_manager.disable(operator=actor)
+        if state.get("enabled"):
+            notice = f"退出坚盾失败，仍保持开启：{state.get('disable_error') or '边缘规则还原失败'}"
+        else:
+            notice = "已退出坚盾守护模式，业务运行恢复正常。"
+    try:
+        _audit(
+            ctx,
+            actor=actor,
+            action="shield.enable" if payload.enabled else "shield.disable",
+            target_type="service",
+            target_id="shield",
+            detail={
+                "enabled": bool(state.get("enabled")),
+                "activated_by": state.get("activated_by"),
+                "reason": state.get("reason"),
+                "host_ok": state.get("host_ok"),
+                "host": {
+                    "applied": (state.get("host") or {}).get("applied"),
+                    "method": (state.get("host") or {}).get("method"),
+                    "warning": (state.get("host") or {}).get("warning") or (state.get("host") or {}).get("error") or "",
+                },
+                "notice": notice,
+            },
+            request_id=request_id,
+        )
+    except Exception:
+        logger.exception("shield_audit_failed request_id=%s", request_id)
+    logger.warning("shield_mode_changed request_id=%s actor=%s enabled=%s", request_id, actor, state.get("enabled"))
+    return JSONResponse(
+        content={
+            "request_id": request_id,
+            "ok": True,
+            **state,
             "notice": notice,
         },
         headers={"Cache-Control": "no-store"},

@@ -282,6 +282,15 @@ class EmergencyInput(BaseModel):
     message: str | None = Field(default=None, max_length=300)
 
 
+class ShieldInput(BaseModel):
+    """坚盾守护模式开关输入。"""
+
+    model_config = ConfigDict(extra="forbid")
+
+    enabled: bool
+    message: str | None = Field(default=None, max_length=300)
+
+
 class ReviewInput(BaseModel):
     model_config = ConfigDict(extra="forbid")
 

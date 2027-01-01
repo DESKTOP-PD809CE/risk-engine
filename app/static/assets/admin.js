@@ -44,6 +44,7 @@
     dos_flood: 'DoS 洪泛',
     cc_attack: 'CC 攻击',
     nping_attack: 'NPING/网络攻击',
+    shield_mode: '坚盾守护：可疑流量拒绝',
     manual_allow: '人工放行',
     degraded_allow: '降级放行',
     degraded_throttle: '降级限流',
@@ -67,6 +68,8 @@
     'policy.update': { label: '调整策略', tone: 'violet' },
     'emergency.enable': { label: '紧急关停', tone: 'rose' },
     'emergency.disable': { label: '恢复业务', tone: 'teal' },
+    'shield.enable': { label: '开启坚盾守护', tone: 'blue' },
+    'shield.disable': { label: '退出坚盾守护', tone: 'teal' },
   };
 
   const REVIEW_ACTIONS = {
@@ -369,6 +372,7 @@
 
     release: null,
     emergency: { enabled: false, message: '', loaded: false, busy: false },
+    shield: { enabled: false, message: '', loaded: false, busy: false, activated_by: null, reason: '' },
   };
 
   /* ======================================================================
@@ -401,6 +405,10 @@
     emergencyBtnLabel: document.getElementById('emergency-btn-label'),
     emergencyBanner: document.getElementById('emergency-banner'),
     emergencyBannerText: document.getElementById('emergency-banner-text'),
+    shieldBtn: document.getElementById('shield-btn'),
+    shieldBtnLabel: document.getElementById('shield-btn-label'),
+    shieldBanner: document.getElementById('shield-banner'),
+    shieldBannerText: document.getElementById('shield-banner-text'),
     refreshBtn: document.getElementById('refresh-btn'),
     logoutBtn: document.getElementById('logout-btn'),
     viewRoot: document.getElementById('view-root'),
@@ -1179,6 +1187,7 @@
     updateIdentityUI();
     updateTopbarMeta();
     await loadEmergency();
+    await loadShield();
     const view = viewFromHash();
     await activateView(view, { initial: true, guard: false });
     if (view !== 'overview') void ensureTopbarMeta();
@@ -1255,6 +1264,79 @@
     } finally {
       e.busy = false;
       updateEmergencyUI();
+    }
+  }
+
+  /* ---- 坚盾守护模式 ------------------------------------------------------ */
+  function updateShieldUI() {
+    const s = state.shield;
+    if (!els.shieldBtn || !els.shieldBanner) return;
+    els.shieldBtn.hidden = false;
+    els.shieldBtn.disabled = Boolean(s.busy);
+    els.shieldBtn.classList.toggle('is-active', Boolean(s.enabled));
+    if (els.shieldBtnLabel) {
+      els.shieldBtnLabel.textContent = s.busy ? '处理中…' : s.enabled ? '退出坚盾' : '坚盾守护';
+    }
+    els.shieldBtn.title = s.enabled
+      ? '坚盾守护运行中，点击退出并恢复正常业务'
+      : '坚盾守护：高风险攻击环境下启用只读/拒绝可疑流量/阈值降级/强制 HTTPS';
+    els.shieldBanner.hidden = !s.enabled;
+    if (els.shieldBannerText) {
+      const src = s.activated_by === 'auto' ? '自动触发' : '管理员开启';
+      els.shieldBannerText.textContent = s.enabled
+        ? `${s.message || '可疑流量全部拒绝，爆破阈值已收紧，业务站点只读，强制 HTTPS'}（${src}${s.reason ? ' · ' + s.reason : ''}；管理台保持可用，可随时退出）`
+        : '';
+    }
+  }
+
+  async function loadShield() {
+    try {
+      const data = await api('/admin/api/shield', { auth: false });
+      state.shield.enabled = Boolean(data.enabled);
+      state.shield.message = typeof data.message === 'string' ? data.message : '';
+      state.shield.activated_by = data.activated_by || null;
+      state.shield.reason = data.reason || '';
+      state.shield.loaded = true;
+    } catch (err) {
+      state.shield.loaded = false;
+      if (err && err.status === 401) return;
+    }
+    updateShieldUI();
+  }
+
+  async function toggleShield() {
+    const s = state.shield;
+    if (s.busy) return;
+    const enabling = !s.enabled;
+    const ok = await confirmDialog({
+      title: enabling ? '开启坚盾守护模式？' : '退出坚盾守护模式？',
+      message: enabling
+        ? '将提高 Risk Engine 判定阈值：可疑流量全部拒绝、爆破/失败阈值收紧；业务站点进入只读并强制 HTTPS，暂停账户/许可签发与登录等写入。管理控制台保持可用。确认开启？'
+        : '将恢复常规阈值，并还原全部站点的边缘规则（只读/可疑流量拦截解除）。确认退出？',
+      confirmText: enabling ? '确认开启坚盾' : '确认退出坚盾',
+      cancelText: '取消',
+      tone: enabling ? 'danger' : 'primary',
+      icon: enabling ? 'shield' : 'check',
+    });
+    if (!ok) return;
+    s.busy = true;
+    updateShieldUI();
+    try {
+      const data = await api('/admin/api/shield', {
+        method: 'POST',
+        body: { enabled: enabling, message: enabling ? '系统正处于高风险攻击环境：坚盾守护模式已开启。' : undefined },
+      });
+      s.enabled = Boolean(data.enabled);
+      s.message = typeof data.message === 'string' ? data.message : '';
+      s.activated_by = data.activated_by || null;
+      s.reason = data.reason || '';
+      toast(data.notice || (enabling ? '已开启坚盾守护模式。' : '已退出坚盾守护模式。'), enabling ? 'info' : 'success', { duration: 5200 });
+      if (enabling || s.enabled) await loadShield();
+    } catch (err) {
+      toast((err && err.message) || '操作失败，请稍后重试。', 'error');
+    } finally {
+      s.busy = false;
+      updateShieldUI();
     }
   }
 
@@ -4912,6 +4994,7 @@
     }
 
     /* 顶部操作 */
+    if (els.shieldBtn) els.shieldBtn.addEventListener('click', () => void toggleShield());
     if (els.emergencyBtn) els.emergencyBtn.addEventListener('click', () => void toggleEmergency());
     els.refreshBtn.addEventListener('click', () => void refreshCurrentView());
     els.logoutBtn.addEventListener('click', () => void logout());

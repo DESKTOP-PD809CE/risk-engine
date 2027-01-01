@@ -238,7 +238,7 @@ class RuleEngine:
             return _clamp(0.35 + 0.15 * ua_ratio, 0.0, 0.5)
         return 0.0
 
-    def _failure_rate(self, payload: RiskScoreInput, history: list[dict[str, Any]]) -> float:
+    def _failure_rate(self, payload: RiskScoreInput, history: list[dict[str, Any]], *, shield: bool = False) -> float:
         bs = payload.behavior_summary
         rate = 0.0
         samples = 0
@@ -262,8 +262,10 @@ class RuleEngine:
                 rate = sum(1 for code in statuses if code >= 400) / samples
         if samples <= 0 or rate <= 0:
             return 0.0
-        base = _clamp((rate - 0.25) / 0.55)
-        factor = 1.0 if samples >= 3 else (0.6 if samples == 2 else 0.35)
+        # 坚盾模式：失败率阈值降级（12% 起算，52% 饱和），更快进入高失败信号。
+        start, span = (0.12, 0.40) if shield else (0.25, 0.55)
+        base = _clamp((rate - start) / span)
+        factor = 1.0 if samples >= (2 if shield else 3) else (0.6 if samples == 2 else 0.35)
         return _clamp(base * factor)
 
     def _proxy_signals(self, payload: RiskScoreInput) -> float:
@@ -296,9 +298,9 @@ class RuleEngine:
             signal = 1.0
         return _clamp(signal)
 
-    def _dos_flood(self, payload: RiskScoreInput, counts: dict[str, int]) -> float:
+    def _dos_flood(self, payload: RiskScoreInput, counts: dict[str, int], cfg: dict[str, Any] | None = None) -> float:
         """DoS：单 IP 高速突发（已有频率计数）+ 站点 QPS 突增 + L3/L4 洪泛遥测。"""
-        cfg = self.policy_manager.current["attack"]
+        cfg = cfg or self.policy_manager.current["attack"]
         net = payload.network_signals
         agg = payload.aggregate_signals
         per_ip = max(
@@ -316,13 +318,13 @@ class RuleEngine:
         )
         return _clamp(max(per_ip, site, network))
 
-    def _cc_attack(self, payload: RiskScoreInput) -> float:
+    def _cc_attack(self, payload: RiskScoreInput, cfg: dict[str, Any] | None = None) -> float:
         """CC（Challenge Collapsar）：大量 IP/会话集中请求少数热点路径。
 
         没有聚合遥测时返回 0，避免把单 IP 高频误判为分布式 CC；低频慢速 CC
         由 Attention 序列模型补充识别。
         """
-        cfg = self.policy_manager.current["attack"]
+        cfg = cfg or self.policy_manager.current["attack"]
         agg = payload.aggregate_signals
         intensity = max(
             _norm(agg.path_qps, cfg["cc_path_qps_warn"], cfg["cc_path_qps_max"]),
@@ -338,9 +340,9 @@ class RuleEngine:
             return _clamp(0.3 * shape)
         return _clamp(0.7 * intensity + 0.3 * shape)
 
-    def _nping_attack(self, payload: RiskScoreInput) -> float:
+    def _nping_attack(self, payload: RiskScoreInput, cfg: dict[str, Any] | None = None) -> float:
         """NPING / 网络层攻击：ICMP/UDP/SYN 洪泛、分片、端口扫描。"""
-        cfg = self.policy_manager.current["attack"]
+        cfg = cfg or self.policy_manager.current["attack"]
         net = payload.network_signals
         if net.nping_detected:
             return 1.0
@@ -364,9 +366,20 @@ class RuleEngine:
         effective_interval_ms: int | None,
         ua_hash: str,
         scene: str = "browse",  # 预留：未来可对登录/支付场景做差异化规则
+        shield: bool = False,
     ) -> RuleResult:
         policy = self.policy_manager.current
-        rate_cfg = policy["rate"]
+        rate_cfg = dict(policy["rate"])
+        attack_cfg = dict(policy["attack"])
+        if shield:
+            # 坚盾模式：频率/攻击阈值降级（warn/max 都收紧），不改变策略文件本身。
+            for key in ("ip_burst_warn", "ip_burst_max", "ip_rate_warn", "ip_rate_max",
+                        "ua_burst_warn", "ua_burst_max", "ua_rate_warn", "ua_rate_max"):
+                if key in rate_cfg:
+                    rate_cfg[key] = max(1, int(round(float(rate_cfg[key]) * 0.5)))
+            for key in attack_cfg:
+                if key.endswith("_warn") or key.endswith("_max"):
+                    attack_cfg[key] = max(1, int(round(float(attack_cfg[key]) * 0.6))) if isinstance(attack_cfg[key], int) else round(float(attack_cfg[key]) * 0.6, 4)
         weights_cfg = policy["weights"]
         is_api = is_api_path(payload.path)
 
@@ -377,12 +390,12 @@ class RuleEngine:
             "behavior_anomaly": self._behavior_anomaly(payload, is_api),
             "path_sequence": self._path_sequence(payload, payload.path, history),
             "fingerprint_consistency": self._fingerprint_consistency(payload, history, ua_hash),
-            "failure_rate": self._failure_rate(payload, history),
+            "failure_rate": self._failure_rate(payload, history, shield=shield),
             "proxy_signals": self._proxy_signals(payload),
             "automation": self._automation(payload),
-            "dos_flood": self._dos_flood(payload, counts),
-            "cc_attack": self._cc_attack(payload),
-            "nping_attack": self._nping_attack(payload),
+            "dos_flood": self._dos_flood(payload, counts, attack_cfg),
+            "cc_attack": self._cc_attack(payload, attack_cfg),
+            "nping_attack": self._nping_attack(payload, attack_cfg),
         }
 
         # 核心 9 信号保持原有归一化语义；攻击信号作为额外加分项叠加，避免削弱原规则。

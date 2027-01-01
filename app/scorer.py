@@ -20,6 +20,12 @@ from .features import build_model_sequence
 from .metrics import Metrics
 from .rules import RuleEngine, RuleResult
 from .schemas import RiskScoreInput
+from .shield import (
+    SHIELD_MODEL_REASON_THRESHOLD,
+    SHIELD_MODEL_SUSPICION,
+    SHIELD_SUSPICION_SIGNAL,
+    SHIELD_THRESHOLDS,
+)
 
 logger = logging.getLogger("risk.scorer")
 
@@ -341,6 +347,7 @@ class RiskScorer:
         ua_hash: str,
         current_event: dict[str, Any],
         scene: str = "browse",
+        shield: bool = False,
     ) -> ScoredDecision:
         policy = self.policy_manager.current
         rule_result: RuleResult = self.rule_engine.evaluate(
@@ -350,6 +357,7 @@ class RiskScorer:
             effective_interval_ms=effective_interval_ms,
             ua_hash=ua_hash,
             scene=scene,
+            shield=shield,
         )
 
         model_cfg = policy["model"]
@@ -376,6 +384,8 @@ class RiskScorer:
         final_score = round(max(0.0, min(1.0, final_score)), 4)
 
         thresholds = policy["thresholds"]
+        if shield:
+            thresholds = SHIELD_THRESHOLDS
         if final_score >= float(thresholds["block"]):
             action = "block"
         elif final_score >= float(thresholds["throttle"]):
@@ -386,9 +396,26 @@ class RiskScorer:
             action = "allow"
 
         reasons = list(rule_result.reasons)
-        if model_score is not None and model_score >= float(model_cfg.get("reason_threshold", 0.75)):
+        reason_threshold = float(model_cfg.get("reason_threshold", 0.75))
+        if shield:
+            reason_threshold = min(reason_threshold, SHIELD_MODEL_REASON_THRESHOLD)
+        if model_score is not None and model_score >= reason_threshold:
             if "model_anomaly" not in reasons:
                 reasons.append("model_anomaly")
+        if shield:
+            attack_names = {"dos_flood", "cc_attack", "nping_attack"}
+            suspicious = bool(rule_result.reasons)
+            if not suspicious:
+                suspicious = any(
+                    (float(v) >= SHIELD_SUSPICION_SIGNAL if k in attack_names else float(v) >= 0.6)
+                    for k, v in (rule_result.signals or {}).items()
+                )
+            if model_score is not None and model_score >= SHIELD_MODEL_SUSPICION:
+                suspicious = True
+            if suspicious:
+                action = "block"
+                if "shield_mode" not in reasons:
+                    reasons.append("shield_mode")
 
         ttl_seconds = int(policy["action_ttl_seconds"].get(action, 0))
         rule_version = str(policy["version"])

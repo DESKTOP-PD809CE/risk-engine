@@ -4625,3 +4625,35 @@ body.admin-body {
 .emergency-banner-copy { display: flex; flex-direction: column; gap: 2px; }
 .emergency-banner-copy strong { font-size: 13px; color: #fee2e2; }
 .emergency-banner-copy span { color: #fca5a5; }
+.btn-shield {
+  color: #93c5fd;
+  border-color: rgba(96, 165, 250, 0.38);
+}
+.btn-shield:hover:not(:disabled) {
+  color: #bfdbfe;
+  border-color: rgba(96, 165, 250, 0.7);
+  background: rgba(30, 58, 138, 0.28);
+}
+.btn-shield.is-active {
+  color: #dbeafe;
+  border-color: rgba(96, 165, 250, 0.85);
+  background: rgba(30, 58, 138, 0.55);
+}
+.shield-banner {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  margin: 18px 28px 0;
+  padding: 13px 16px;
+  border: 1px solid rgba(96, 165, 250, 0.5);
+  border-radius: 12px;
+  background: rgba(30, 58, 138, 0.28);
+  color: #bfdbfe;
+  font-size: 13px;
+  line-height: 1.6;
+}
+.shield-banner[hidden] { display: none; }
+.shield-banner-icon { flex: 0 0 auto; margin-top: 1px; color: #60a5fa; }
+.shield-banner-copy { display: flex; flex-direction: column; gap: 2px; }
+.shield-banner-copy strong { font-size: 13px; color: #dbeafe; }
+.shield-banner-copy span { color: #93c5fd; }

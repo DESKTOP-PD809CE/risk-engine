@@ -59,6 +59,7 @@ class RiskService:
         self.scorer: RiskScorer = ctx.scorer
         self.metrics: Metrics = ctx.metrics
         self.policy_manager = ctx.policy_manager
+        self.shield_manager = ctx.shield_manager
 
     # -- 辅助 ---------------------------------------------------------------
     def _effective_interval(self, payload: RiskScoreInput, history: list[dict[str, Any]]) -> int | None:
@@ -152,6 +153,8 @@ class RiskService:
         allowlisted: bool,
         degraded: bool,
         fallback: dict[str, Any] | None = None,
+        shield: bool = False,
+        shield_triggered: bool = False,
     ) -> dict[str, Any]:
         data: dict[str, Any] = {
             "request_id": request_id,
@@ -167,6 +170,8 @@ class RiskService:
             "model_used": model_used,
             "allowlisted": allowlisted,
             "degraded": degraded,
+            "shield": bool(shield),
+            "shield_triggered": bool(shield_triggered),
         }
         if fallback is not None:
             data["fallback"] = fallback
@@ -206,6 +211,8 @@ class RiskService:
             automation_flag=automation_flag,
         )
 
+        shield_active = self.shield_manager.is_enabled()
+        shield_triggered = False
         decision = self.scorer.evaluate(
             payload,
             history=history,
@@ -214,7 +221,47 @@ class RiskService:
             ua_hash=ua_hash,
             current_event=current_event,
             scene=scene,
+            shield=shield_active,
         )
+        # 观察本次信号；若命中复杂多向量条件则自动开启坚盾模式，并按坚盾策略重新判定本次请求。
+        if not shield_active:
+            try:
+                observed = self.shield_manager.observe(decision, request_id=request_id)
+            except Exception:
+                logger.exception("shield_observe_failed request_id=%s", request_id)
+                observed = None
+            if observed and observed.get("triggered"):
+                shield_active = True
+                shield_triggered = True
+                try:
+                    shield_state = observed.get("shield") or {}
+                    self.ctx.storage.add_audit(
+                        actor="system",
+                        action="shield.enable",
+                        target_type="service",
+                        target_id="shield",
+                        detail={
+                            "enabled": True,
+                            "activated_by": "auto",
+                            "reason": "complex_multi_vector_attack",
+                            "trigger": shield_state.get("trigger"),
+                            "host_ok": shield_state.get("host_ok"),
+                        },
+                        request_id=request_id,
+                    )
+                    self.metrics.inc("admin_actions_total", action="shield.enable")
+                except Exception:
+                    logger.exception("shield_auto_audit_failed request_id=%s", request_id)
+                decision = self.scorer.evaluate(
+                    payload,
+                    history=history,
+                    counts=counts,
+                    effective_interval_ms=effective_interval,
+                    ua_hash=ua_hash,
+                    current_event=current_event,
+                    scene=scene,
+                    shield=True,
+                )
 
         allowlisted = allowlist is not None
         action = decision.action
@@ -276,6 +323,8 @@ class RiskService:
             model_used=decision.model_used,
             allowlisted=allowlisted,
             degraded=degraded,
+            shield=shield_active,
+            shield_triggered=shield_triggered,
         )
 
     # -- 失败策略：浏览场景 fail-open ---------------------------------------

@@ -17,6 +17,7 @@ from .redis_store import RedisSessionStore
 from .risk import RiskService
 from .rules import RuleEngine
 from .scorer import ModelManager, RiskScorer
+from .shield import ShieldManager
 from .storage import SQLiteStore, iso_now
 
 logger = logging.getLogger("risk.context")
@@ -93,6 +94,7 @@ class AppContext:
         self.policy_manager = PolicyManager(settings.policy_path)
         self.rule_engine = RuleEngine(self.policy_manager)
         self.model_manager = ModelManager(settings.model_dir, self.metrics)
+        self.shield_manager = ShieldManager(settings.data_dir, self.metrics)
         self.scorer = RiskScorer(self.policy_manager, self.rule_engine, self.model_manager, self.metrics)
         self.scorer.reload_model()
         self.risk_service = RiskService(self)
@@ -152,6 +154,7 @@ class AppContext:
             "model": model_status,
             "database": {"status": "ok"},
             "policy": policy_info,
+            "shield": self.shield_manager.status(),
             "degraded": degraded,
         }
 
