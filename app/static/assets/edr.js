@@ -161,6 +161,12 @@
     const src = sig.by_source || {};
     $('sig-status').appendChild(rowKV('来源分布', Object.entries(src).map(([k, v]) => k + '=' + v).join(' · ') || '—'));
 
+    // YARA / MalwareBazaar feed status
+    clear($('file-sig-status'));
+    const yara = d.yara || {}; const hi = d.hash_ioc || {};
+    $('file-sig-status').appendChild(rowKV('YARA 引擎', yara.available ? (yara.engine || 'yara-python') + ' · 规则文件 ' + String(yara.rule_files || 0) : ('不可用' + (yara.error ? ' · ' + yara.error : ''))));
+    $('file-sig-status').appendChild(rowKV('MalwareBazaar hash IOC', hi.available ? (hi.count || 0) + ' 条' + (hi.fetched_at ? ' · 抓取 ' + hi.fetched_at : '') : '未加载（运行 scripts/edr/fetch_malwarebazaar.py 获取元数据）'));
+
     // weak
     renderWeak(weak);
   }
@@ -280,7 +286,33 @@
     }
   }
 
+  async function scanFiles() {
+    const btn = $('file-scan-btn'); if (btn) btn.disabled = true;
+    const box = $('file-scan-results'); clear(box); box.appendChild(el('div', { class: 'edr-muted', text: '正在扫描可读文件（YARA + hash IOC + AC）…' }));
+    try {
+      const data = await api('/admin/api/edr/scan-files', { method: 'POST', headers: { 'Accept': 'application/json', 'Content-Type': 'application/json' }, body: '{}' });
+      clear(box);
+      box.appendChild(rowKV('扫描时间', esc(data.generated_at || '—')));
+      box.appendChild(rowKV('扫描文件数', String(data.scanned_files || 0) + ' · 跳过 ' + String(data.skipped_count || 0) + ' · ' + fmtBytes(data.scanned_bytes)));
+      box.appendChild(rowKV('YARA / hash IOC', (data.yara && data.yara.available ? 'YARA 已加载 ' + (data.yara.rule_files || 0) + ' 规则' : 'YARA 不可用') + ' · hash IOC ' + ((data.hash_ioc || {}).count || 0)));
+      box.appendChild(rowKV('命中', String((data.findings || []).length)));
+      if (!(data.findings || []).length) box.appendChild(el('div', { class: 'edr-muted', text: '未命中（仅覆盖可读目录；不代表系统无恶意文件）。' }));
+      (data.findings || []).forEach((f) => {
+        box.appendChild(el('div', { class: 'edr-sig-match' }, [
+          el('div', null, [el('b', { text: '[' + esc(f.source) + '] ' + esc(f.severity || '') + ' · ' + esc(f.rule || '') })]),
+          el('div', { class: 'edr-muted', text: esc(f.path || '') }),
+          el('div', { class: 'edr-muted', text: 'sha256 ' + esc(f.sha256 || '') + ' · ' + fmtBytes(f.size) }),
+          el('div', { class: 'edr-sig-pattern', text: esc(f.pattern || f.detail || '') }),
+        ]));
+      });
+      if (data.note) box.appendChild(el('div', { class: 'edr-hint', text: data.note }));
+    } catch (err) {
+      clear(box); box.appendChild(el('div', { class: 'edr-muted', text: '文件扫描失败：' + errorText(err) }));
+    } finally { if (btn) btn.disabled = false; }
+  }
+
   $('edr-refresh').addEventListener('click', () => void refresh());
   $('scan-btn').addEventListener('click', () => void scan());
+  $('file-scan-btn').addEventListener('click', () => void scanFiles());
   void refresh();
 })();

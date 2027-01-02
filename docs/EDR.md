@@ -15,6 +15,8 @@
 | 行为监控 | `overview.processes_top`、`failed_logins`、`services_running`、`behavior` | Top 进程（ps）、SSH 近 24h 登录失败（journalctl）、运行服务列表；**无 syscall/eBPF/进程内存读取** |
 | 薄弱设置扫描 | `GET /admin/api/edr/weak-settings` | 只读基线：SSH root/密码/X11、UFW、公网 22/3389/42744/42719/25 等、sudo 范围、systemd 沙箱、sysctl、家目录权限、fail2ban、登录失败、ADMIN_TOKEN 长度、内存/磁盘等 |
 | AC 特征码 | `POST /admin/api/edr/scan-signatures`；Risk Engine 评分内置签名命中 | Aho-Corasick 纯 Python 多模式匹配；进程命令行 + SSH 日志扫描；评分中命中追加 `signature_match` 并 block；响应/UI 展示 |
+| YARA + 文件查杀 | `POST /admin/api/edr/scan-files`；`overview.yara/hash_ioc` | yara-python 逐文件容错编译；`signatures/yara/local-edr-rules.yar`；扫描 risk-engine/admin-gateway/tmp 可读文件，YARA + MalwareBazaar SHA-256 hash IOC + AC 文本特征；只报告不删除/不隔离 |
+| MalwareBazaar hash IOC | `scripts/edr/fetch_malwarebazaar.py` | Auth-Key 从 env/`data/malwarebazaar.key` 读取，不提交；仅抓取最近元数据（本次 18 条）到 `data/intel/malwarebazaar-hashes.json`；不下载样本 |
 | 特征库 | `signatures/` | 本地 42 条 Web/EDR 特征 + **Neo23x0/signature-base**（DRL 1.1）`c2-iocs.txt`(1792 生效) + `keywords.txt`(13 生效)；总 1847 条 |
 | 控制台入口 | `/admin` 顶栏「转到 EDR 视图」 | `app/static/edr.html`、`edr.css`、`edr.js`（独立深色只读视图，可刷新/运行 AC 扫描/返回控制台） |
 
@@ -24,6 +26,7 @@
 - `GET /admin/api/edr/weak-settings`：薄弱设置检查明细（`pass/warn/fail/unknown` + severity + 建议）。
 - `POST /admin/api/edr/scan-signatures`：AC 扫描进程命令行 + 近 24h SSH 日志（最多返回 50 条命中，需人工复核）。
 - `POST /admin/api/edr/ports/action {"unit":"lamio-site.service","action":"start|stop"}`：仅允许白名单业务服务（lamio-site/pclass-tcp/cvmail-inbound/storylnrec/storylnrec-upload/pclass-ai）；每个动作写 `edr.port.start/stop` 审计；受保护服务（ssh/caddy/haproxy/risk-engine/gateway）返回拒绝。
+- `POST /admin/api/edr/scan-files {"paths":["/tmp"],"max_files":300}`：只读文件查杀；paths 可省略则扫描默认允许根目录；路径必须位于允许根（默认 risk-engine/admin-gateway/tmp），越权返回 ok=false；不删除/不隔离。
 
 所有 API 需管理员鉴权（网关会话/后台登录）；`/admin/edr` 页面同样受管理面 IP 守卫与网关保护。
 
@@ -60,6 +63,8 @@
 - 端口 unit 映射后（截取 /proc/PID/cgroup 最内层 unit）：风险引擎=risk-engine.service、网关=risk-admin-gateway.service、Caddy/HAProxy/sshd 等均标为受保护；可控服务为 lamio-site、pclass-tcp(8444)、cvmail-inbound(25)、storylnrec(3100)、storylnrec-upload(3050)、pclass-ai(8081/8443)。只读展示，不自动开关。
 - 外联溯源：`ss` 活跃外联会排除本地监听端口的入站连接（如 SSH/HTTP），保留进程主动外联；每条含协议/状态/本地/远端/进程/PID/用户/unit/exe/args。
 - 服务测试：**66 passed**（含 `tests/test_edr.py`；新增端口动作白名单/受保护拒绝/mock systemctl 审计测试）。
+- Phase A 文件查杀实测（2027-01-02 21:04）：YARA 引擎 yara-python 可用、1 个本地规则文件编译成功；MalwareBazaar hash IOC 18 条；对 `/tmp` 中临时 probe 文件扫描 11 个文件，命中 YARA `webshell_php_common` + AC `webshell-eval`（只报告，样本保留）；探测文件随即删除。测试 **68 passed**。
+- 外部规则：`scripts/edr/fetch_yara_rules.py` 可拉取 YARA-Rules/rules（GPL-2.0，单独目录 + LICENSE）与 Neo23x0/signature-base YARA（DRL 1.1）；本轮未自动下载外部规则，先使用项目自有规则。
 
 > 该 21:24 的 119 条 SSH 登录失败中，大部分是互联网 Invalid-user 扫描；没有成功密码登录。已做管理员凭据轮换（2027-01-01 21:10 左右）并按疑似攻击演练归档证据。
 

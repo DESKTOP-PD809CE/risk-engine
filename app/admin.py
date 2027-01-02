@@ -36,6 +36,7 @@ from .maintenance import read_state, write_state
 from .privacy import hash_ip, mask_ip, safe_origin_matches
 from .schemas import (
     AdminLoginInput,
+    EdrFileScanInput,
     EdrPortActionInput,
     EmergencyInput,
     ManualReleaseInput,
@@ -696,6 +697,30 @@ def admin_edr_port_action(payload: EdrPortActionInput, request: Request) -> JSON
     )
     return JSONResponse(
         content={"request_id": request_id, "notice": notice, **result},
+        headers={"Cache-Control": "no-store"},
+    )
+
+
+@router.post("/admin/api/edr/scan-files")
+def admin_edr_scan_files(payload: EdrFileScanInput, request: Request) -> JSONResponse:
+    """只读文件查杀：YARA + MalwareBazaar hash IOC + AC 文本特征；不删除/不隔离。"""
+    ctx, actor = _require_admin(request)
+    request_id = get_request_id(request)
+    result = ctx.edr.scan_files(payload.paths, max_files=payload.max_files)
+    try:
+        _audit(
+            ctx, actor=actor, action="edr.file_scan", target_type="service", target_id="files",
+            detail={
+                "paths": payload.paths, "scanned_files": result.get("scanned_files"),
+                "findings": len(result.get("findings") or []),
+                "available": result.get("available"),
+            },
+            request_id=request_id,
+        )
+    except Exception:
+        logger.exception("edr_scan_files_audit_failed request_id=%s", request_id)
+    return JSONResponse(
+        content={"request_id": request_id, "ok": bool(result.get("available")), **result},
         headers={"Cache-Control": "no-store"},
     )
 

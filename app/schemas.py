@@ -300,6 +300,15 @@ class EdrPortActionInput(BaseModel):
     action: str = Field(pattern=r"^(start|stop)$")
 
 
+class EdrFileScanInput(BaseModel):
+    """EDR 只读文件扫描输入；paths 为空则扫描默认允许目录。"""
+
+    model_config = ConfigDict(extra="forbid")
+
+    paths: list[str] | None = Field(default=None, max_length=5)
+    max_files: int = Field(default=300, ge=1, le=2000)
+
+
 class ReviewInput(BaseModel):
     model_config = ConfigDict(extra="forbid")
 

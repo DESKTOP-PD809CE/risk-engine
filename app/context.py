@@ -20,6 +20,7 @@ from .rules import RuleEngine
 from .scorer import ModelManager, RiskScorer
 from .shield import ShieldManager
 from .signatures import SignatureScanner
+from .yara_engine import YaraEngine
 from .storage import SQLiteStore, iso_now
 
 logger = logging.getLogger("risk.context")
@@ -98,7 +99,8 @@ class AppContext:
         self.model_manager = ModelManager(settings.model_dir, self.metrics)
         self.shield_manager = ShieldManager(settings.data_dir, self.metrics)
         self.signature_scanner = SignatureScanner(settings.base_dir)
-        self.edr = EdrService(settings, self.signature_scanner)
+        self.yara_engine = YaraEngine([settings.base_dir / "signatures" / "yara", settings.data_dir / "yara-rules"])
+        self.edr = EdrService(settings, self.signature_scanner, self.yara_engine)
         self.scorer = RiskScorer(self.policy_manager, self.rule_engine, self.model_manager, self.metrics)
         self.scorer.reload_model()
         self.risk_service = RiskService(self)

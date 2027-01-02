@@ -129,6 +129,15 @@
     </div>
     <p class="edr-hint">主防评分：Attention 低慢攻击 ONNX（attention-v1）已启用；AC 命中会追加 <code>signature_match</code> 并 block。SVM 尚未接入在线评分（后续按旧模型契约补充）；本视图当前不读取进程内存或全盘文件内容。</p>
   </section>
+
+  <section class="edr-panel">
+    <div class="edr-panel-head"><h2>文件查杀 <small>只读 · YARA + MalwareBazaar hash IOC + AC</small></h2>
+      <button class="edr-btn" id="file-scan-btn" type="button">扫描可读目录</button>
+    </div>
+    <div id="file-sig-status" class="edr-kv">—</div>
+    <div id="file-scan-results" class="edr-kv" style="margin-top:10px">尚未运行文件扫描。默认只读扫描 risk-engine / admin-gateway / tmp 可读目录；不扫描 /home/ubuntu 或系统目录，不自动隔离/删除。</div>
+    <p class="edr-hint">YARA 规则：signatures/yara/*.yar（项目自有）；可将 YARA-Rules / Neo23x0 规则放入 data/yara-rules/（脚本见 scripts/edr/fetch_yara_rules.py）。哈希 IOC：data/intel/malwarebazaar-hashes.json（scripts/edr/fetch_malwarebazaar.py 仅取元数据，不下载样本）。命中需人工复核。</p>
+  </section>
 </main>
 
 <script src="/static/assets/edr.js" defer></script>

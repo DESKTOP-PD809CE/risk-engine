@@ -145,9 +145,10 @@ def _failed_ssh_summary() -> dict[str, Any]:
 
 
 class EdrService:
-    def __init__(self, settings: Any, signature_scanner: Any = None) -> None:
+    def __init__(self, settings: Any, signature_scanner: Any = None, yara_engine: Any = None) -> None:
         self.settings = settings
         self.scanner = signature_scanner
+        self.yara = yara_engine
         self._samples: collections.deque[dict[str, Any]] = collections.deque(maxlen=_SAMPLE_KEEP)
         self._lock = threading.Lock()
         self._sampler_started = False
@@ -463,7 +464,135 @@ class EdrService:
             "services_running": self._services(),
             "behavior": self.behavior_history(),
             "signatures": self.scanner.status() if self.scanner else {"loaded": False},
+            "yara": self.yara.status() if self.yara else {"available": False},
+            "hash_ioc": self.hash_ioc_status(),
             "read_only": True,
+        }
+
+    # -- 文件查杀（只读）：YARA + MalwareBazaar hash IOC + AC 文本特征 ----------
+    def _allowed_scan_roots(self) -> list[str]:
+        raw = (os.getenv("EDR_FILE_SCAN_ROOTS") or "").strip()
+        if raw:
+            roots = [p.strip() for p in raw.split(",") if p.strip()]
+        else:
+            base = Path(str(self.settings.base_dir)).resolve()
+            roots = [str(base), str((base.parent / "admin-gateway").resolve()), "/tmp"]
+        out: list[str] = []
+        for p in roots:
+            try:
+                rp = str(Path(p).resolve())
+                if Path(rp).exists() and rp not in out:
+                    out.append(rp)
+            except OSError:
+                continue
+        return out
+
+    def _hash_feed_path(self) -> Path:
+        return Path(str(self.settings.data_dir)) / "intel" / "malwarebazaar-hashes.json"
+
+    def _load_hash_iocs(self) -> tuple[dict[str, dict[str, Any]], dict[str, Any]]:
+        path = self._hash_feed_path()
+        try:
+            if not path.is_file():
+                return {}, {"available": False, "count": 0, "path": str(path)}
+            data = json.loads(path.read_text(encoding="utf-8"))
+            items = data.get("samples") or []
+            mapping = {str(x.get("sha256", "")).lower(): x for x in items if isinstance(x, dict) and len(str(x.get("sha256", ""))) == 64}
+            return mapping, {"available": True, "count": len(mapping), "fetched_at": data.get("fetched_at"), "source": data.get("source")}
+        except Exception:
+            return {}, {"available": False, "count": 0, "error": "invalid hash feed"}
+
+    def hash_ioc_status(self) -> dict[str, Any]:
+        _mapping, status = self._load_hash_iocs()
+        return status
+
+    def scan_files(self, paths: list[str] | None = None, *, max_files: int = 300, max_bytes: int = 5 * 1024 * 1024) -> dict[str, Any]:
+        """只读文件查杀：YARA + 哈希 IOC + AC 文本特征；不隔离/不删除。"""
+        import hashlib
+
+        allowed = self._allowed_scan_roots()
+        targets: list[str] = []
+        if paths:
+            for raw in paths:
+                try:
+                    rp = str(Path(raw).resolve())
+                except OSError:
+                    continue
+                if any(rp == root or rp.startswith(root + os.sep) for root in allowed):
+                    targets.append(rp)
+        else:
+            targets = list(allowed)
+        if not targets:
+            return {"available": False, "error": "no allowed scan roots", "allowed_roots": allowed, "findings": []}
+        hash_map, feed_status = self._load_hash_iocs()
+        skip_dirs = {".git", ".venv", "node_modules", "__pycache__", "data", "logs", ".pytest_cache", "pytest-cache-files"}
+        skip_suffixes = {".db", ".db-wal", ".db-shm", ".sqlite", ".sqlite3", ".onnx", ".png", ".jpg", ".jpeg", ".gif", ".zip", ".gz", ".xz", ".woff", ".woff2"}
+        findings: list[dict[str, Any]] = []
+        scanned = 0
+        total_bytes = 0
+        skipped: list[str] = []
+        seen: set[tuple[str, str, str]] = set()
+        for target in targets:
+            if scanned >= max_files:
+                break
+            for dirpath, dirnames, filenames in os.walk(target, followlinks=False):
+                dirnames[:] = [d for d in dirnames if d not in skip_dirs and not d.startswith("pytest-cache-files-") and not os.path.islink(os.path.join(dirpath, d))]
+                for name in filenames:
+                    if scanned >= max_files or len(findings) >= 120:
+                        break
+                    full = os.path.join(dirpath, name)
+                    if os.path.islink(full):
+                        continue
+                    try:
+                        st = os.stat(full)
+                        if not os.path.isfile(full) or st.st_size > max_bytes:
+                            skipped.append(full)
+                            continue
+                        if Path(name).suffix.lower() in skip_suffixes:
+                            skipped.append(full)
+                            continue
+                        data = Path(full).read_bytes()
+                    except OSError:
+                        skipped.append(full)
+                        continue
+                    scanned += 1
+                    total_bytes += len(data)
+                    sha = hashlib.sha256(data).hexdigest()
+                    hit = hash_map.get(sha)
+                    if hit:
+                        key = (full, "hash_ioc", sha)
+                        if key not in seen:
+                            seen.add(key)
+                            findings.append({"path": full, "sha256": sha, "size": len(data), "source": "malwarebazaar-hash", "rule": "hash_ioc", "severity": "high", "detail": f"MalwareBazaar: {hit.get('signature') or ''} {hit.get('file_type') or ''}"})
+                    if self.yara is not None:
+                        try:
+                            for m in self.yara.scan_bytes(data):
+                                key = (full, "yara", str(m.get("rule")))
+                                if key in seen:
+                                    continue
+                                seen.add(key)
+                                findings.append({"path": full, "sha256": sha, "size": len(data), "source": "yara", **m})
+                        except Exception:
+                            logger.exception("yara_scan_failed path=%s", full)
+                    if self.scanner is not None and b"\x00" not in data[:2048] and len(data) <= 1_000_000:
+                        text = data.decode("utf-8", "ignore")
+                        for m in self.scanner.scan_text(text, limit=5):
+                            key = (full, "ac", str(m.get("id")))
+                            if key in seen:
+                                continue
+                            seen.add(key)
+                            findings.append({"path": full, "sha256": sha, "size": len(data), "source": "ac", "rule": m.get("id"), "pattern": m.get("pattern"), "severity": m.get("severity"), "category": m.get("category"), "detail": m.get("description")})
+        return {
+            "available": True,
+            "generated_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+            "allowed_roots": allowed,
+            "scanned_files": scanned,
+            "scanned_bytes": total_bytes,
+            "skipped_count": len(skipped),
+            "findings": findings[:120],
+            "yara": self.yara.status() if self.yara else {"available": False},
+            "hash_ioc": feed_status,
+            "note": "只读扫描可读目录（默认 risk-engine/admin-gateway/tmp）；不扫描 /home/ubuntu 或系统目录（需 root agent）；不自动隔离/删除。命中可能误报，需人工复核。",
         }
 
     # -- 薄弱设置扫描（只读） ------------------------------------------------

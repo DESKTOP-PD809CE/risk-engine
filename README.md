@@ -654,6 +654,7 @@ curl -sS "$BASE/admin/api/audit?page=1&page_size=20" -H "$AUTH"
 - **基本内存/行为监控**：`/proc` 内存/负载/磁盘、Top 进程、运行服务、SSH 24h 登录失败统计；每 15s 采样内存/负载/进程数，保留最多 120 点。无内核 eBPF/ptrace/进程内存读取（需 root agent）。
 - **薄弱设置扫描**（只读）：SSH PermitRootLogin/密码/X11、UFW、公网 22/3389/8444/42719/25、xiaoxiao sudo 宽权限、systemd 沙箱、sysctl、家目录权限、fail2ban、SSH 登录失败、ADMIN_TOKEN 长度、内存/磁盘等；返回 pass/warn/fail/unknown + 建议。
 - **AC 特征码主防**：`app/signatures.py`（纯 Python Aho-Corasick）加载 `signatures/local-signatures.json`（42 条 Web/EDR 特征）和 **Neo23x0/signature-base**（DRL 1.1 许可，`iocs/c2-iocs.txt` + `keywords.txt`；附 LICENSE 与全部 IOC 文件）共 1847 条。评分中 `method/path/UA/path_sequence` 命中高/中危特征 → 追加 `signature_match` 并 block；EDR 可扫描进程命令行与近 24h SSH 日志。
+- **YARA + 文件查杀（只读）**：`app/yara_engine.py`（yara-python 可选）+ `signatures/yara/local-edr-rules.yar`；`POST /admin/api/edr/scan-files` 对 risk-engine/admin-gateway/tmp 可读文件做 **YARA + MalwareBazaar SHA-256 hash IOC + AC 文本特征** 只读扫描，报告命中而不删除/隔离；`scripts/edr/fetch_yara_rules.py` 可拉取 YARA-Rules（GPL-2.0，单独存放）与 signature-base YARA（DRL 1.1）到 `data/yara-rules/`。`scripts/edr/fetch_malwarebazaar.py` 用 `MALWAREBAZAAR_AUTH_KEY` 获取近 18 条 MalwareBazaar 元数据 hash（只存 hash/标签，不下载样本）到 `data/intel/malwarebazaar-hashes.json`。
 - **API**：`GET /admin/api/edr/overview`、`GET /admin/api/edr/weak-settings`、`POST /admin/api/edr/scan-signatures`、`POST /admin/api/edr/ports/action {"unit":"...","action":"start|stop"}`（均需管理员）。
 - **主防现状**：规则 + Attention（attention-v1）+ AC 已上线；**SVM 尚未接入在线评分**（旧契约保留，下一轮按旧模型契约补）。
 - **边界**：EDR 当前为只读（无 root 改防火墙/端口/读他人内存）；深度主机能力需 root 侧最小 `lamio-shield-agent`，并需收窄 xiaoxiao 的宽 sudo / 移出服务账号可读的密钥。详见 [docs/EDR.md](docs/EDR.md)。
@@ -820,7 +821,7 @@ pip install -r requirements-dev.txt
 pytest -q
 ```
 
-当前结果：**66 passed**（Python 3.12；Redis 协议路径/降级/恢复、ONNX 导出/Attention 加载与排序、DoS/CC/NPING 规则、紧急关停/维护模式、Caddy 全站维护路由构建、坚盾守护仅手动开启/评分收紧/边缘规则、EDR 只读视图/薄弱扫描/AC 特征码/端口动作白名单与外联溯源、降级兜底限流均覆盖；测试数据写在项目内 `tests/_tmp/` 并自动清理）。
+当前结果：**68 passed**（Python 3.12；Redis 协议路径/降级/恢复、ONNX 导出/Attention 加载与排序、DoS/CC/NPING 规则、紧急关停/维护模式、Caddy 全站维护路由构建、坚盾守护仅手动开启/评分收紧/边缘规则、EDR 只读视图/薄弱扫描/AC 特征码/YARA/文件查杀/端口动作白名单与外联溯源、降级兜底限流均覆盖；测试数据写在项目内 `tests/_tmp/` 并自动清理）。
 
 ### 9.2 测试覆盖矩阵
 
@@ -837,7 +838,7 @@ pytest -q
 | `tests/test_host_emergency.py` | 主机层 Caddy 维护配置：在 HTTPS server 最前面插入维护页/302 路由、保留 HTTP 301、幂等与不修改原配置、保留本机 admin 监听；默认关闭时不触发宿主操作 |
 | `tests/test_shield.py` | 坚盾仅手动开关：干净请求放行、自动化/可疑请求 block+`shield_mode`、退出恢复；复杂多向量攻击不自动进入；手动开启后审计/生效；普通高频不误触发；鉴权/输入校验；失败率阈值降级 |
 | `tests/test_host_shield.py` | 坚盾 Caddy 规则：HSTS/UA/探测/签发路径拦截/全站只读/HTTP 80→308 的配置构建，不修改原配置并保留 admin 监听 |
-| `tests/test_edr.py` | EDR 页面/总览/薄弱设置/特征扫描/外联 API 鉴权；AC 加载与匹配、评分 `signature_match` block；端口动作仅白名单、受保护服务拒绝、mock systemctl 的开/关与审计 |
+| `tests/test_edr.py` | EDR 页面/总览/薄弱设置/特征扫描/外联 API 鉴权；AC 加载与匹配、评分 `signature_match` block；端口动作仅白名单、受保护服务拒绝、mock systemctl 的开/关与审计；YARA 本地规则编译与 webshell 命中；文件查杀只读报告不删除、越权路径拒绝 |
 
 ### 9.3 端到端冒烟（真实 Uvicorn）
 
@@ -940,6 +941,7 @@ risk-engine/
 │   ├── host_shield.py     # 坚盾边缘：强制 HTTPS/HSTS、只读、拒绝可疑 UA/探测/签发
 │   ├── signatures.py      # Aho-Corasick 多模式特征码加载/扫描（本地 + Neo23x0/signature-base）
 │   ├── edr.py             # 只读 EDR-lite：防火墙/端口/内存行为/薄弱扫描/AC 扫描
+│   ├── yara_engine.py     # 可选 yara-python 引擎（逐规则文件容错编译）
 │   ├── rules.py           # 9 核心信号 + DoS/CC/NPING 3 攻击信号与可解释原因
 │   ├── features.py        # 8 维序列特征（模型输入契约）
 │   ├── scorer.py          # ModelManager（ONNX）+ 规则/模型融合
@@ -973,6 +975,7 @@ risk-engine/
 │   ├── SHIELD_MODE.md     # 坚盾守护模式（措施、实测攻防、调研与后续有效加固）
 │   ├── EDR.md             # EDR 只读视图、特征库许可、主防模型现状、实测与 root agent 路线
 ├── signatures/            # local-signatures.json + signature-base/（DRL 1.1 LICENSE + iocs）
+│   └── yara/local-edr-rules.yar  # 本地 EDR YARA 规则（项目自有）
 │   ├── FRONTEND_CONTRACT.md
 │   └── FRONTEND_NOTES.md
 ├── Dockerfile
@@ -1026,7 +1029,7 @@ risk-engine/
 | 模型目录探测与回退 | `ModelManager`、`/healthz`、模型测试 |
 | Dockerfile / docker-compose（api + redis）/ 本地启动脚本 | 根目录 `Dockerfile`、`docker-compose.yml`、`start.sh`、`start.ps1` |
 | `.env.example`、README（启动/配置/API 示例） | 本文件与 `.env.example` |
-| pytest + 示例 curl | `tests/`（66 passed）、`scripts/curl_examples.sh`、`scripts/smoke_test.py`、`examples/` |
+| pytest + 示例 curl | `tests/`（68 passed）、`scripts/curl_examples.sh`、`scripts/smoke_test.py`、`examples/` |
 | 中文关键逻辑注释、不省略关键实现 | 各模块中文注释；全部功能可运行 |
 
 ---

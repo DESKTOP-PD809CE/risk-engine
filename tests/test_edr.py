@@ -3,6 +3,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
+
 from tests.utils import make_payload
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -61,6 +63,7 @@ def test_edr_page_and_readonly_overview(admin_client):
     assert any(item["unit"] == "pclass-tcp.service" for item in data["controlled_services"])
     assert isinstance(data.get("outbound"), dict)
     assert "connections" in data["outbound"]
+    assert "yara" in data and "hash_ioc" in data
     weak = data["weak"]
     assert weak["summary"]
     assert len(weak["checks"]) >= 10
@@ -116,3 +119,33 @@ def test_edr_port_action_allowed_unit_uses_allowlisted_systemctl(admin_client, m
     assert ["sudo", "-n", "systemctl", "stop", "lamio-site.service"] in calls
     items = admin_client.get("/admin/api/audit").json()["items"]
     assert any(item["action"] == "edr.port.stop" and item["target_id"] == "lamio-site.service" for item in items)
+
+
+def test_yara_engine_loads_local_rules_and_scans_webshell():
+    pytest.importorskip("yara")
+    from app.yara_engine import YaraEngine
+
+    engine = YaraEngine([ROOT / "signatures" / "yara"])
+    assert engine.available, engine.error
+    status = engine.status()
+    assert status["rule_files"] >= 1
+    hits = engine.scan_bytes(b"<?php eval($_POST['x']); ?> clean? no")
+    assert any(h["rule"] == "webshell_php_common" for h in hits), hits
+    assert engine.scan_bytes(b"ordinary benign text without any patterns") == []
+
+
+def test_edr_scan_files_reports_without_deleting(admin_client, tmp_workspace):
+    sample = tmp_workspace / "webshell_probe.php"
+    sample.write_text("<?php eval($_POST['x']); ?>", encoding="utf-8")
+    response = admin_client.post("/admin/api/edr/scan-files", json={"paths": [str(tmp_workspace)], "max_files": 20})
+    assert response.status_code == 200, response.text
+    data = response.json()
+    assert data["ok"] is True
+    assert data["scanned_files"] >= 1
+    assert any(item["path"] == str(sample) for item in data["findings"]), data
+    # 只读：不删除/不移动样本
+    assert sample.is_file()
+    # 不允许越权扫描非白名单根目录（如 /etc）
+    denied = admin_client.post("/admin/api/edr/scan-files", json={"paths": ["/etc"], "max_files": 5})
+    assert denied.status_code == 200
+    assert denied.json()["ok"] is False
